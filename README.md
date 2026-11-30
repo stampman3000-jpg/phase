@@ -1,5 +1,7 @@
 # Phase — Phase Distortion Synthesizer for Akai MPC
 
+[![CI](https://github.com/stampman3000-jpg/phase/actions/workflows/ci.yml/badge.svg)](https://github.com/stampman3000-jpg/phase/actions/workflows/ci.yml)
+
 ![Phase](screenshots/phase.png)
 
 **Phase** (`UID: PHSE`, vendor `Stampman3000`) is a standalone CZ-derived Phase Distortion polyphonic synthesizer for Akai MPC OS 3.9.1 and 3.10.1+ (32-bit ARMv7 and 64-bit AArch64), built on Leo Kuroshita's GPL-3 C++ [**CrispyZebra**](https://github.com/hugelton/CrispyZebra) engine.
