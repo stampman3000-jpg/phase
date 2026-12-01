@@ -7,6 +7,9 @@ MPC_SDK="${MPC_SDK:-}"
 TMP="$ROOT/build_tests"
 mkdir -p "$TMP"
 
+echo "== Q-Link map validation =="
+python3 "$ROOT/tests/test_qlinks.py"
+
 echo "== 1/3: Phase Distortion Tuning, Waveforms, Space FX & 32-Preset Suite =="
 clang++ -std=c++17 -O3 -Wall -Wextra "$ROOT/tests/test_phase.cpp" -o "$TMP/test_phase"
 "$TMP/test_phase"

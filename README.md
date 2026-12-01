@@ -66,18 +66,29 @@ Phase exposes 32 automatable parameters organized into two 1280×628 touchscreen
 | | `L2 Wave 2` | `Off`, `Saw`..`Rez Trap` (9) | Alternating second waveform per cycle on Line 2 |
 | | `L2 Octave` | `-2` .. `+2` | Line 2 octave shift |
 | | `L2 Semi` | `-12` .. `+12 st` | Line 2 semitone interval |
-| **Bank 2 (L2 Mix)** | `L2 Fine` | `-60` .. `+60 ct` | Line 2 fine detune |
-| | `L2 Mix` | `0–100%` | Line 2 level / Ring Mod wet blend |
+| **Bank 2 (Voice & Pitch)** | `Voice Mode` | `Poly 8`, `Poly 4`, `Mono` | Polyphony mode |
+| | `L2 Fine` | `-60` .. `+60 ct` | Line 2 fine detune |
+| | `Pitch Env` | `0–100%` | DCO pitch envelope depth |
+| | `Pitch Dec` | `0–100%` | DCO pitch envelope decay |
+| **Bank 3 (L2 Mix)** | `L2 Mix` | `0–100%` | Line 2 level / Ring Mod wet blend |
 | | `L2 DCW` | `0–100%` | Line 2 DCW trim relative to Line 1 |
 | | `L2 Env Ofs` | `-100%` .. `+100%` | Bipolar Line 2 envelope timing offset (snappy tine ↔ slow bloom) |
-| **Bank 3 (Mod)** | `Pitch Env` | `0–100%` | DCO pitch envelope depth |
-| | `Pitch Dec` | `0–100%` | DCO pitch envelope decay |
-| | `Vib Rate` | `0–100%` (`0.15 – 12 Hz`) | Logarithmic vibrato & slow tape-wow rate |
-| | `Vib Depth` | `0–100%` | Vibrato depth (also responds to MIDI CC 1 Mod Wheel) |
-| **Bank 4 (Space)** | `Voice Mode` | `Poly 8`, `Poly 4`, `Mono` | Polyphony mode |
 | | `Glide` | `0–100%` | Portamento time |
+| **Bank 4 (Vibrato & Space)** | `Vib Rate` | `0–100%` (`0.15 – 12 Hz`) | Logarithmic vibrato & slow tape-wow rate |
+| | `Vib Depth` | `0–100%` | Vibrato depth (also responds to MIDI CC 1 Mod Wheel) |
 | | `Space Send` | `0–100%` | True pre-delay send into diffused stereo Space FX |
 | | `Space Decay` | `0–100%` | Space feedback & ambient tail length |
+
+## Q-Links
+
+On the MPC One, the Q-Link button cycles four columns. In Program Mode, the four knobs follow the listed order within each bank.
+
+1. **Tone** — DCW Timbre, DCW Env, L1 Wave 1, L1 Wave 2
+2. **DCW Envelope** — Attack, Decay, Sustain, Release
+3. **DCA Envelope** — Attack, Decay, Sustain, Release
+4. **Mix** — Chorus, L2 Mix, L2 Env Ofs, Volume
+
+Screen Mode follows the active tab. Version 1.0.2 preserves parameter indices and the sound of existing presets and projects.
 
 ## Build & Verify
 
@@ -96,8 +107,8 @@ MPC_SDK=/path/to/mpc-plugin-builder-sdk bash tools/run_tests.sh
 ```
 
 Release archives:
-- `dist/Phase-1.0.1-mpc-armv7.zip`
-- `dist/Phase-1.0.1-mpc-aarch64.zip`
+- `dist/Phase-1.0.2-mpc-armv7.zip`
+- `dist/Phase-1.0.2-mpc-aarch64.zip`
 
 ## Desktop CPU Reference (44.1 kHz, 128-frame = 2902.5 µs)
 *(Tested live on Gen1 MPC One ARMv7; formal on-device `bench.sh` numbers pending capture.)*

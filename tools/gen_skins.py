@@ -265,24 +265,12 @@ def main():
                 },
             ],
         },
-        "Program Mode Q-Links": {
-            "Q-Link 1": 5,   # DCW Timbre
-            "Q-Link 2": 15,  # DCW Env
-            "Q-Link 3": 2,   # L1 Wave 1
-            "Q-Link 4": 3,   # L1 Wave 2
-            "Q-Link 5": 6,   # DCW Attack
-            "Q-Link 6": 7,   # DCW Decay
-            "Q-Link 7": 8,   # DCW Sustain
-            "Q-Link 8": 13,  # DCW Release
-            "Q-Link 9": 9,   # DCA Attack
-            "Q-Link 10": 10, # DCA Decay
-            "Q-Link 11": 11, # DCA Sustain
-            "Q-Link 12": 12, # DCA Release
-            "Q-Link 13": 14, # Chorus
-            "Q-Link 14": 21, # L2 Mix
-            "Q-Link 15": 23, # L2 Env Ofs
-            "Q-Link 16": 0,  # Volume
-        },
+        "Program Mode Q-Links": make_qlink_dict([
+            [5, 15, 2, 3],    # DCW Timbre, DCW Env, L1 Wave 1, L1 Wave 2
+            [6, 7, 8, 13],    # DCW Attack, Decay, Sustain, Release
+            [9, 10, 11, 12],  # DCA Attack, Decay, Sustain, Release
+            [14, 21, 23, 0],  # Chorus, L2 Mix, L2 Env Ofs, Volume
+        ]),
     }
 
     with open(os.path.join(SKIN_DIR, "TUI.json"), "w", encoding="utf-8") as fh:

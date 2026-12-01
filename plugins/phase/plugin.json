@@ -2,7 +2,7 @@
   "name": "Phase",
   "manufacturer": "Stampman3000",
   "uid": "PHSE",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "kind": "instrument",
   "category": "Synth",
   "numInputs": 0,
