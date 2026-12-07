@@ -734,12 +734,35 @@ def build_page2():
     return {"knobs": knobs, "strips": strips, "labels": labels}
 
 
+def make_sounds_tile():
+    """Draw Phase's Sounds instrument tile."""
+    w, h = 270, 110
+    img = Image.new("RGBA", (w * SS, h * SS), (19, 21, 29, 255))
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([0, 0, w * SS - 1, h * SS - 1], outline=CZ_LINE, width=SS)
+    dr.line([(22 * SS, 25 * SS), (83 * SS, 25 * SS)], fill=CZ_CORAL_H, width=2 * SS)
+    dr.text((21 * SS, 55 * SS), "Phase", font=ImageFont.load_default(size=40 * SS),
+            fill=WHITE, stroke_width=1, anchor="lm")
+    dr.text((22 * SS, 81 * SS), "PHASE DISTORTION", font=ImageFont.load_default(size=11 * SS),
+            fill=OFF_WHITE, anchor="lm")
+    draw_silver_cz_lcd(img, 176, 26, 72, 58)
+    for y, wave in ((42, 0), (68, 1)):
+        trace = [((183 + i) * SS, round((y - 7 * eval_cz_wave(wave, (i % 29) / 29)) * SS))
+                 for i in range(58)]
+        dr.line(trace, fill=LCD_INK, width=2 * SS, joint="curve")
+    return img.resize((w, h), Image.LANCZOS).convert("RGB")
+
+
 def main():
     os.makedirs(SKIN_DIR, exist_ok=True)
     # Clean out any old filmstrips from earlier layouts so skins/ stays tidy
     for fn in os.listdir(SKIN_DIR):
         if fn.endswith(".png"):
             os.remove(os.path.join(SKIN_DIR, fn))
+
+    browser_images = os.path.join(SKIN_DIR, "browser_images")
+    os.makedirs(browser_images, exist_ok=True)
+    make_sounds_tile().save(os.path.join(browser_images, "soundsmode.png"), optimize=True)
 
     print("Rendering Phase Page 1 (PD Schematic + Silver LCD + Mini-Sliders)...")
     p1 = build_page1()
