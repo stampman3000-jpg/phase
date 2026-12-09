@@ -1,5 +1,3 @@
-Global rules: also follow ~/agents/AGENTS.md (Johnny's shared rules for all agents).
-
 # AGENTS.md — Build & Maintenance Guide for Phase
 
 ## Project Identity
@@ -36,8 +34,13 @@ MPC_SDK=/path/to/mpc-plugin-builder-sdk bash tools/run_tests.sh
 - **AArch64 (`file64: VST/phase-arm64.so`):** Zig `-target aarch64-linux-gnu.2.31 -mcpu=cortex_a55` (GCC equivalent: `-march=armv8-a`)
 
 ## Release & Repo Rules
+- For a catalogue build, set `OPEN_MPC` when running `tools/build_all.sh`. It packages both armv7 and aarch64 to `dist/` via `tools/sdk_release.py`. CI also checks the release layout with `tools/ci_release_check.py`.
+- Before packaging, confirm `tools/gen_ui_assets.py` produced a current 270 × 110 PNG at `Plugin Skins/browser_images/soundsmode.png`. Generate a matching tile and commit the tile change if it is missing or stale. Verify it in both zips. Keep tile-only work out of releases and catalogue PRs.
+- Build folder-only deploy zips from the SDK output, with the plugin folder at the root. Use `file32` only for Gen1 and `file64` only for Gen2. Keep `plugin.json` on numeric `X.Y.Z` with UID `PHSE`. Keep `.sh` files and `.DS_Store` out of these zips.
 - Commit as `Stampman3000 <stampman3000@gmail.com>`.
 - Never commit `build/`, `dist/`, `build_tests/`, `.so`, `.dylib`, `.zip`, or generated PNGs other than `screenshots/phase.png`.
 - Never embed third-party manufacturer names or logos in the plugin name, skin artwork, or screenshot.
 - Never delete, replace, or re-upload published release zips — cut a new version tag for fixes.
 - Always validate release zips with `python3 "$OPEN_MPC/tools/catalog_check.py" <zip> --catalog` against latest `open-mpc/mpc-vst-plugins` `main`.
+- Keep source and build flags public, tag the commit used for the two catalogue builds, and use `pluginList-arm-64bit` for Gen2 legacy registration.
+- Ask Johnny before MPC access, pushes, remote changes, tags, releases, PRs or any public action.

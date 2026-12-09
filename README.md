@@ -1,10 +1,10 @@
 # Phase — Phase Distortion Synthesizer for Akai MPC
 
+Play glassy sines, resonant basses and detuned CZ-style saws from two phase-distortion lines on your MPC.
+
 [![CI](https://github.com/stampman3000-jpg/phase/actions/workflows/ci.yml/badge.svg)](https://github.com/stampman3000-jpg/phase/actions/workflows/ci.yml)
 
 ![Phase](screenshots/phase.png)
-
-**Phase** (`UID: PHSE`, vendor `Stampman3000`) is a standalone CZ-derived Phase Distortion polyphonic synthesizer for Akai MPC OS 3.9.1 and 3.10.1+ (32-bit ARMv7 and 64-bit AArch64), built on Leo Kuroshita's GPL-3 C++ [**CrispyZebra**](https://github.com/hugelton/CrispyZebra) engine.
 
 Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 
@@ -23,17 +23,23 @@ Inspired by 1980s Casio CZ phase-distortion synths, Phase morphs a clean interpo
 
 ## Installation
 
-Download the zip matching your MPC from [Releases](https://github.com/stampman3000-jpg/phase/releases):
-- **Gen1 MPC (MPC One, Live, Live II, X, Key 61, Force — 32-bit ARMv7):** `Phase-1.0.1-mpc-armv7.zip`
-- **Gen2 MPC (64-bit AArch64):** `Phase-1.0.1-mpc-aarch64.zip`
+Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1.0.2** zip for your MPC. [Open MPC catalogue](https://open-mpc.github.io/p/phase.html) · [Plugin Manager setup](https://open-mpc.github.io/install.html) · [Phase 1.0.2](https://github.com/stampman3000-jpg/phase/releases/tag/v1.0.2)
+
+- **Gen1 (32-bit ARMv7)** uses `Phase-1.0.2-mpc-armv7.zip`.
+- **Gen2 (64-bit AArch64)** uses `Phase-1.0.2-mpc-aarch64.zip`.
 
 ### MPC OS 3.10.1+ (Official External VST Plugins)
-1. Enable **Preferences → Enhancements → External Plugin Support** on your MPC.
-2. Unzip the archive and copy `portable/Stampman3000 - VST - Phase` into `VST2 Plugins/` at the root of your SD card, USB drive, or internal drive (or install directly via the [OpenMPC Plugin Manager](https://open-mpc.github.io/)).
+1. Turn on **Enable Enhancements** and **External Plugin Support** under **Preferences → Enhancements**.
+2. Unzip the archive and copy `portable/Stampman3000 - VST - Phase` into `VST2 Plugins/` at the root of your SD card, USB drive or internal drive.
 3. Load **Phase** from **External VST Plugins → Stampman3000**.
 
 ### MPC OS 3.9.1
-Unzip and follow `INSTALL.md` inside the archive (or install via the OpenMPC Plugin Manager / desktop installer).
+
+Use the legacy Plugin Manager or desktop installer instructions, or follow `INSTALL.md` in the release archive. [Open MPC guide for MPC OS 3.9.1 and earlier](https://open-mpc.github.io/install.html#mpc-os-391-or-earlier)
+
+## Compatibility
+
+Phase has been played on a Gen1 **MPC One running MPC OS 3.10.1**. The Gen2 build passes offline SDK and catalogue validation. Gen2 hardware testing is pending.
 
 ## Controls & Parameters
 
@@ -125,13 +131,18 @@ Release archives:
 
 ## Known Limits
 - **Envelopes:** Uses streamlined 4-stage ADSR envelopes (with bipolar Line 2 offset) rather than 8-stage CZ rate/level breakpoint editing.
-- **SysEx:** `.syx` patch import is not included in v1.0.0.
+- **SysEx:** Phase uses its own preset format. CZ SysEx import is unavailable.
 - **CZ-Derived DSP:** Tuned for clean, musical playability on MPC rather than bit-exact hardware emulation; not A/B matched against a physical CZ-101.
-- **Testing:** Tested on Gen1 MPC One (MPC OS 3.10.1, ARMv7) and verified via Akai SDK `validate`, `host_sim`, and OpenMPC `catalog_check.py`; AArch64 (`arm64`) binary is built and validated but not yet tested on Gen2 hardware.
 
 ## Credits
 - **Synthesis Engine:** [CrispyZebra](https://github.com/hugelton/CrispyZebra) by Leo Kuroshita (`@kurogedelic`, GPL-3.0).
 - **MPC Port, DSP Modifications, UI & Presets:** Stampman3000.
 - **SDK & Packaging:** [Akai MPC Plugin Builder SDK](https://github.com/inmusic-software/mpc-plugin-builder-sdk) and [Open MPC](https://open-mpc.github.io/).
 
-☕ If this saves you time, you can [buy me a coffee](https://paypal.me/johnnybarter1).
+If Phase finds a place in your set, you can [buy me a coffee](https://paypal.me/johnnybarter1).
+
+## More from Stampman3000
+
+- **Instruments** — [Twenty](https://github.com/stampman3000-jpg/twenty) ([catalogue](https://open-mpc.github.io/p/twenty.html)), [OP3000](https://github.com/stampman3000-jpg/op3000) ([catalogue](https://open-mpc.github.io/p/op3000.html)), [Sidboy](https://github.com/stampman3000-jpg/sidboy) ([catalogue](https://open-mpc.github.io/p/sidboy.html)), [Resonator](https://github.com/stampman3000-jpg/mpc-resonator) ([catalogue](https://open-mpc.github.io/p/resonator.html))
+- **Effects and recording** — [Twenty FX](https://github.com/stampman3000-jpg/twenty) ([catalogue](https://open-mpc.github.io/p/twenty-fx.html)), [Voxman](https://github.com/stampman3000-jpg/voxman) ([catalogue](https://open-mpc.github.io/p/voxman.html)), [Voxboy](https://github.com/stampman3000-jpg/voxman) ([catalogue](https://open-mpc.github.io/p/voxboy.html)), [Tributary](https://github.com/stampman3000-jpg/mpc-tributary) ([catalogue](https://open-mpc.github.io/p/tributary.html)), [Stream](https://github.com/stampman3000-jpg/mpc-stream) ([catalogue](https://open-mpc.github.io/p/stream.html)), [Recorder](https://github.com/stampman3000-jpg/mpc-recorder) ([catalogue](https://open-mpc.github.io/p/recorder.html))
+- **Sequencing and clips** — [TrackBoy](https://github.com/stampman3000-jpg/trackboy) ([catalogue](https://open-mpc.github.io/p/trackboy.html)), [Groover](https://github.com/stampman3000-jpg/groover) ([catalogue](https://open-mpc.github.io/p/groover.html)), [MPC Clip Bridge](https://github.com/stampman3000-jpg/mpc-clip-bridge) ([catalogue](https://open-mpc.github.io/p/clip-bridge.html))
