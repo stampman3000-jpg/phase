@@ -109,6 +109,7 @@ public:
     void prepare (double sr, int) override
     {
         engine_->prepare (sr > 8000.0 ? sr : 44100.0);
+        paramsDirty_.store (true, std::memory_order_release);
         readyForHost_.store (true, std::memory_order_release);
     }
 
@@ -119,6 +120,8 @@ public:
 
     void parameterChanged (int index, float) override
     {
+        if (index < 32)
+            paramsDirty_.store (true, std::memory_order_release);
         if (index == P_LINE_MODE || index == P_L1_WAVE1 || index == P_L1_WAVE2 ||
             index == P_MOD_MODE || index == P_VOICE_MODE || index == P_L2_WAVE1)
         {
@@ -187,7 +190,9 @@ public:
         float* outL = ctx.outputs[0];
         float* outR = (ctx.numOutputs >= 2 && ctx.outputs[1]) ? ctx.outputs[1] : outL;
 
-        const SynthParams p = snapshotParams();
+        if (paramsDirty_.exchange (false, std::memory_order_acquire))
+            cachedParams_ = snapshotParams();
+        const SynthParams& p = cachedParams_;
         const double bpm = (ctx.transport.valid && ctx.transport.tempoValid && ctx.transport.bpm > 20.0)
             ? ctx.transport.bpm : 120.0;
 
@@ -519,6 +524,8 @@ private:
     }
 
     std::unique_ptr<PhaseEngine> engine_;
+    SynthParams cachedParams_ {};
+    std::atomic<bool> paramsDirty_ { true };
     std::atomic<bool> readyForHost_ { false };
     std::atomic<bool> stopWorker_ { false };
     std::atomic<int>  meterLAtomic_ { 0 };

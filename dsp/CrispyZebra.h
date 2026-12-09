@@ -322,8 +322,28 @@ struct Tables {
         float p = ph01 - static_cast<float>(static_cast<int32_t>(ph01));
         if (p < 0.0f) p += 1.0f;
         const float pos = p * static_cast<float>(kCosLutSize);
-        const uint32_t idx = static_cast<uint32_t>(pos) & (kCosLutSize - 1u);
-        const float frac = pos - static_cast<float>(static_cast<uint32_t>(pos));
+        const uint32_t u = static_cast<uint32_t>(pos);
+        const uint32_t idx = u & (kCosLutSize - 1u);
+        const float frac = pos - static_cast<float>(u);
+        return cos_lut[idx] + (cos_lut[idx + 1u] - cos_lut[idx]) * frac;
+    }
+
+    // Fast exact path when ph01 is guaranteed in [0.0f, 1.0f]
+    inline float sampleCosUnit(float ph01) const {
+        const float pos = ph01 * static_cast<float>(kCosLutSize);
+        const uint32_t u = static_cast<uint32_t>(pos);
+        const uint32_t idx = u & (kCosLutSize - 1u);
+        const float frac = pos - static_cast<float>(u);
+        return cos_lut[idx] + (cos_lut[idx + 1u] - cos_lut[idx]) * frac;
+    }
+
+    // Fast exact path when ph01 >= 0.0f
+    inline float sampleCosPos(float ph01) const {
+        const float p = ph01 - static_cast<float>(static_cast<int32_t>(ph01));
+        const float pos = p * static_cast<float>(kCosLutSize);
+        const uint32_t u = static_cast<uint32_t>(pos);
+        const uint32_t idx = u & (kCosLutSize - 1u);
+        const float frac = pos - static_cast<float>(u);
         return cos_lut[idx] + (cos_lut[idx + 1u] - cos_lut[idx]) * frac;
     }
 
@@ -375,6 +395,14 @@ private:
     uint8_t last_noise_bucket = 0;
     float noise_jitter = 0.0f;
 
+    // Exact cache for phase_inc-derived values (lazy k_max only for REZ waveforms)
+    uint32_t cached_pinc_ = 0xFFFFFFFFu;
+    uint32_t cached_kpinc_ = 0xFFFFFFFFu;
+    float cached_f_norm_ = 0.0f;
+    float cached_w_min_ = 0.005f;
+    float cached_k_max_ = 1e30f;
+    bool cached_has_k_max_ = false;
+
 public:
     uint32_t base_phase_inc = 0;  
     uint32_t phase_inc = 0;  
@@ -416,9 +444,37 @@ public:
         lfsr = 0xACE1u;
         last_noise_bucket = 0;
         noise_jitter = 0.0f;
+        cached_pinc_ = 0xFFFFFFFFu;
+        cached_kpinc_ = 0xFFFFFFFFu;
     }
 
-    inline float nextRawSampleFloat(const Tables& tables, float& out_dca, bool noise_mod = false) {
+    inline float getCachedWMin() {
+        if (phase_inc != cached_pinc_) {
+            cached_pinc_ = phase_inc;
+            cached_f_norm_ = static_cast<float>(phase_inc) * (1.0f / 4294967296.0f);
+            float wm = 1.30f * cached_f_norm_;
+            if (wm < 0.005f) wm = 0.005f;
+            else if (wm > 0.24f) wm = 0.24f;
+            cached_w_min_ = wm;
+        }
+        return cached_w_min_;
+    }
+
+    inline float clampRezK(float k) {
+        if (phase_inc != cached_kpinc_) {
+            cached_kpinc_ = phase_inc;
+            if (phase_inc != cached_pinc_) getCachedWMin();
+            cached_has_k_max_ = (cached_f_norm_ > 1e-6f);
+            if (cached_has_k_max_) {
+                const float km = 0.42f / cached_f_norm_;
+                cached_k_max_ = km < 1.0f ? 1.0f : km;
+            }
+        }
+        if (cached_has_k_max_ && k > cached_k_max_) k = cached_k_max_;
+        return k;
+    }
+
+    inline void stepEgIfDue() {
         if (++eg_divider >= 32) {
             eg_divider = 0;
             cached_dco = dco_eg.update();
@@ -434,6 +490,262 @@ public:
             dcw_step = (target_dcw - smooth_dcw) * (1.0f / 32.0f);
             dca_step = (target_dca - smooth_dca) * (1.0f / 32.0f);
         }
+    }
+
+    // Block renderer for single-waveform, non-noise oscillators (hoists switch, EG divider, and sustain DCW LUT).
+    void renderBlockFast(const Tables& tables, const uint32_t* phaseIncs,
+                         float* outRaw, float* outDca, uint32_t count) {
+        const Waveform w = wave1;
+        uint32_t idx = 0;
+        while (idx < count) {
+            // If EG update is due on this sample, run it now.
+            if (eg_divider >= 31) {
+                eg_divider = 0;
+                cached_dco = dco_eg.update();
+                cached_dcw = dcw_eg.update();
+                cached_dca = dca_eg.update();
+
+                const float env_dcw = (static_cast<float>(cached_dcw) * static_cast<float>(dcw_env_scale)) * (1.0f / 4294836225.0f);
+                float target_dcw = (static_cast<float>(dcw_floor) * (1.0f / 65535.0f) + env_dcw) * dcw_cal_trim;
+                if (target_dcw > 1.0f) target_dcw = 1.0f;
+                if (dcw_kf_scale < 65535u) target_dcw *= static_cast<float>(dcw_kf_scale) * (1.0f / 65535.0f);
+
+                const float target_dca = applyDcaCurveFloat(static_cast<float>(cached_dca) * (1.0f / 65535.0f), dca_curve_mode);
+                dcw_step = (target_dcw - smooth_dcw) * (1.0f / 32.0f);
+                dca_step = (target_dca - smooth_dca) * (1.0f / 32.0f);
+            } else {
+                ++eg_divider;
+            }
+
+            // Remaining samples in this EG sub-run (including current sample) before next eg_divider == 31
+            const uint32_t runMax = static_cast<uint32_t>(32 - eg_divider);
+            const uint32_t run = (count - idx) < runMax ? (count - idx) : runMax;
+            eg_divider = static_cast<uint8_t>(eg_divider + run - 1);
+
+            const float dStep = dcw_step;
+            const float aStep = dca_step;
+            const bool constDcw = (dStep == 0.0f);
+            float sDcw = smooth_dcw;
+            float sDca = smooth_dca;
+            uint32_t ph = phase;
+            bool wToggle = wave_cycle_toggle;
+            float dcX = osc_dc_x;
+            float dcY = osc_dc_y;
+
+            const float constDcwClamped = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+            float preDcwExp = 0.0f;
+            if (constDcw) {
+                switch (w) {
+                    case Waveform::SAW:         preDcwExp = 0.5f * tables.sampleDcwExp(constDcwClamped); break;
+                    case Waveform::SQUARE:      preDcwExp = 0.5f * tables.sampleDcwExp(constDcwClamped * 0.96f); break;
+                    case Waveform::PULSE:       preDcwExp = 0.10f + 0.90f * tables.sampleDcwExp(constDcwClamped * 0.94f); break;
+                    case Waveform::DOUBLE_SINE: preDcwExp = 0.09f + 0.41f * tables.sampleDcwExp(constDcwClamped); break;
+                    case Waveform::SAW_PULSE:   preDcwExp = 0.5f * tables.sampleDcwExp(constDcwClamped * 0.95f); break;
+                    case Waveform::PULSE2:      preDcwExp = tables.sampleDcwExp(constDcwClamped * 0.78f); break;
+                    case Waveform::REZ_SAW:
+                    case Waveform::REZ_TRI:
+                    case Waveform::REZ_TRAP:
+                    case Waveform::REZ_PULSE:
+                    case Waveform::REZ_DBL_SAW: preDcwExp = tables.sampleRezExp(constDcwClamped); break;
+                    default: break;
+                }
+            }
+
+            const uint32_t end = idx + run;
+            switch (w) {
+                case Waveform::SAW:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float w_min = getCachedWMin();
+                        float d = constDcw ? preDcwExp : (0.5f * tables.sampleDcwExp(dcw));
+                        if (d < w_min) d = w_min;
+                        const float pd = (p < d) ? (0.5f * p / d) : (0.5f + 0.5f * (p - d) / (1.0f - d));
+                        const float x = tables.sampleCos(pd) * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::SQUARE:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float w_min = getCachedWMin();
+                        float d = constDcw ? preDcwExp : (0.5f * tables.sampleDcwExp(dcw * 0.96f));
+                        if (d < w_min) d = w_min;
+                        float pd;
+                        if (p < d)             pd = 0.5f * p / d;
+                        else if (p < 0.5f)     pd = 0.5f;
+                        else if (p < 0.5f + d) pd = 0.5f + 0.5f * (p - 0.5f) / d;
+                        else                   pd = 1.0f;
+                        const float x = tables.sampleCos(pd) * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::PULSE:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float d_min = 2.0f * getCachedWMin();
+                        float d = constDcw ? preDcwExp : (0.10f + 0.90f * tables.sampleDcwExp(dcw * 0.94f));
+                        if (d < d_min) d = d_min;
+                        const float pd = (p < d) ? (p / d) : 1.0f;
+                        const float x = tables.sampleCos(pd) * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::DOUBLE_SINE:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float p_min = 1.8f * getCachedWMin();
+                        float pivot = constDcw ? preDcwExp : (0.09f + 0.41f * tables.sampleDcwExp(dcw));
+                        if (pivot < p_min) pivot = p_min;
+                        if (pivot > 0.5f) pivot = 0.5f;
+                        const float pd = (p < pivot) ? (p / pivot) : ((p - pivot) / (1.0f - pivot));
+                        const float x = tables.sampleCos(pd) * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::SAW_PULSE:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float w_min = getCachedWMin();
+                        float d = constDcw ? preDcwExp : (0.5f * tables.sampleDcwExp(dcw * 0.95f));
+                        if (d < w_min) d = w_min;
+                        float pd;
+                        if (p < 0.5f)          pd = p;
+                        else if (p < 0.5f + d) pd = 0.5f + 0.5f * (p - 0.5f) / d;
+                        else                   pd = 1.0f;
+                        const float x = tables.sampleCos(pd) * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::REZ_SAW:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float k = clampRezK(constDcw ? preDcwExp : tables.sampleRezExp(dcw));
+                        const float uni = tables.sampleCosPos(k * p) * (1.0f - p) * 1.40f;
+                        const float x = uni * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::REZ_TRI:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float k = clampRezK(constDcw ? preDcwExp : tables.sampleRezExp(dcw));
+                        const float win = (p < 0.5f) ? (2.0f * p) : (2.0f * (1.0f - p));
+                        const float uni = tables.sampleCosPos(k * p) * win * 1.40f;
+                        const float x = uni * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                case Waveform::REZ_TRAP:
+                    for (uint32_t i = idx; i < end; ++i) {
+                        sDcw += dStep; sDca += aStep;
+                        const float dcw = sDcw < 0.0f ? 0.0f : (sDcw > 1.0f ? 1.0f : sDcw);
+                        outDca[i] = sDca < 0.0f ? 0.0f : (sDca > 1.0f ? 1.0f : sDca);
+                        const uint32_t pinc = phaseIncs[i];
+                        const uint32_t prev = ph; ph += pinc;
+                        if (ph < prev) wToggle = !wToggle;
+                        const float p = static_cast<float>(ph) * (1.0f / 4294967296.0f);
+                        phase_inc = pinc;
+                        const float k = clampRezK(constDcw ? preDcwExp : tables.sampleRezExp(dcw));
+                        float win;
+                        if (p < 0.25f)      win = 4.0f * p;
+                        else if (p > 0.75f) win = 4.0f * (1.0f - p);
+                        else                win = 1.0f;
+                        const float uni = tables.sampleCosPos(k * p) * win * 1.18f;
+                        const float x = uni * 2.0f - 1.0f;
+                        float y = x - dcX + 0.9965f * dcY; dcX = x;
+                        if (y > -1e-24f && y < 1e-24f) y = 0.0f;
+                        dcY = y; outRaw[i] = y;
+                    }
+                    break;
+                default:
+                    smooth_dcw = sDcw; smooth_dca = sDca; phase = ph;
+                    wave_cycle_toggle = wToggle; osc_dc_x = dcX; osc_dc_y = dcY;
+                    // Rewind eg_divider for generic fallback
+                    eg_divider = static_cast<uint8_t>(eg_divider - (run - 1));
+                    for (uint32_t i = idx; i < end; ++i) {
+                        phase_inc = phaseIncs[i];
+                        if (i == idx) {
+                            // eg_divider was already incremented for sample idx
+                            if (eg_divider > 0) --eg_divider;
+                            else eg_divider = 31;
+                        }
+                        outRaw[i] = nextRawSampleFloat(tables, outDca[i], false);
+                    }
+                    sDcw = smooth_dcw; sDca = smooth_dca; ph = phase;
+                    wToggle = wave_cycle_toggle; dcX = osc_dc_x; dcY = osc_dc_y;
+                    break;
+            }
+            smooth_dcw = sDcw; smooth_dca = sDca; phase = ph;
+            wave_cycle_toggle = wToggle; osc_dc_x = dcX; osc_dc_y = dcY;
+            idx = end;
+        }
+    }
+
+    inline float nextRawSampleFloat(const Tables& tables, float& out_dca, bool noise_mod = false) {
+        stepEgIfDue();
 
         smooth_dcw += dcw_step;
         smooth_dca += dca_step;
@@ -465,11 +777,7 @@ public:
             current_wave = wave_cycle_toggle ? wave2 : wave1;
         }
 
-        // Normalized fundamental frequency for silky alias-free upper octaves
-        const float f_norm = static_cast<float>(phase_inc) * (1.0f / 4294967296.0f);
-        float w_min = 1.30f * f_norm;
-        if (w_min < 0.005f) w_min = 0.005f;
-        else if (w_min > 0.24f) w_min = 0.24f;
+        const float w_min = getCachedWMin();
 
         // Every waveform evaluates in continuous unipolar [0..~1.35] starting & ending at 0.0f
         // so alternating ANY Wave 1 + Wave 2 pair has ZERO cycle-boundary step click!
@@ -496,7 +804,6 @@ public:
                 break;
             }
             case Waveform::PULSE: {
-                // Keep rich fundamental body even at high DCW (sweeps 1.0 -> ~0.115 exponentially)
                 float d = 0.10f + 0.90f * tables.sampleDcwExp(dcw * 0.94f);
                 const float d_min = 2.0f * w_min;
                 if (d < d_min) d = d_min;
@@ -505,8 +812,6 @@ public:
                 break;
             }
             case Waveform::DOUBLE_SINE: {
-                // Exact NEC uPD933 (MAME upd933.cpp case 4): two full cosine cycles split at pivot
-                // Convex Casio curve keeps 0..70% in crystalline octave-bell / Rhodes tine zone (0.50 -> 0.09)
                 float pivot = 0.09f + 0.41f * tables.sampleDcwExp(dcw);
                 const float p_min = 1.8f * w_min;
                 if (pivot < p_min) pivot = p_min;
@@ -518,7 +823,6 @@ public:
                 break;
             }
             case Waveform::SAW_PULSE: {
-                // Authentic Casio CZ-101 Wave 5: warm half-cosine swell + crisp exponential pulse edge
                 float d = 0.5f * tables.sampleDcwExp(dcw * 0.95f);
                 if (d < w_min) d = w_min;
                 float pd;
@@ -529,36 +833,24 @@ public:
                 break;
             }
             case Waveform::REZ_SAW: {
-                float k = tables.sampleRezExp(dcw);
-                if (f_norm > 1e-6f) {
-                    const float k_max = 0.42f / f_norm;
-                    if (k > k_max) k = k_max < 1.0f ? 1.0f : k_max;
-                }
+                const float k = clampRezK(tables.sampleRezExp(dcw));
                 const float win = 1.0f - p;
-                uni = tables.sampleCos(k * p) * win * 1.40f;
+                uni = tables.sampleCosPos(k * p) * win * 1.40f;
                 break;
             }
             case Waveform::REZ_TRI: {
-                float k = tables.sampleRezExp(dcw);
-                if (f_norm > 1e-6f) {
-                    const float k_max = 0.42f / f_norm;
-                    if (k > k_max) k = k_max < 1.0f ? 1.0f : k_max;
-                }
+                const float k = clampRezK(tables.sampleRezExp(dcw));
                 const float win = (p < 0.5f) ? (2.0f * p) : (2.0f * (1.0f - p));
-                uni = tables.sampleCos(k * p) * win * 1.40f;
+                uni = tables.sampleCosPos(k * p) * win * 1.40f;
                 break;
             }
             case Waveform::REZ_TRAP: {
-                float k = tables.sampleRezExp(dcw);
-                if (f_norm > 1e-6f) {
-                    const float k_max = 0.42f / f_norm;
-                    if (k > k_max) k = k_max < 1.0f ? 1.0f : k_max;
-                }
+                const float k = clampRezK(tables.sampleRezExp(dcw));
                 float win;
                 if (p < 0.25f)      win = 4.0f * p;
                 else if (p > 0.75f) win = 4.0f * (1.0f - p);
                 else                win = 1.0f;
-                uni = tables.sampleCos(k * p) * win * 1.18f;
+                uni = tables.sampleCosPos(k * p) * win * 1.18f;
                 break;
             }
             case Waveform::PULSE2: {
@@ -570,23 +862,15 @@ public:
                 break;
             }
             case Waveform::REZ_PULSE: {
-                float k = tables.sampleRezExp(dcw);
-                if (f_norm > 1e-6f) {
-                    const float k_max = 0.42f / f_norm;
-                    if (k > k_max) k = k_max < 1.0f ? 1.0f : k_max;
-                }
+                const float k = clampRezK(tables.sampleRezExp(dcw));
                 const float win = (p < 0.5f) ? 1.0f : 0.0f;
-                uni = tables.sampleCos(k * p) * win * 1.40f;
+                uni = tables.sampleCosPos(k * p) * win * 1.40f;
                 break;
             }
             case Waveform::REZ_DBL_SAW: {
-                float k = tables.sampleRezExp(dcw);
-                if (f_norm > 1e-6f) {
-                    const float k_max = 0.42f / f_norm;
-                    if (k > k_max) k = k_max < 1.0f ? 1.0f : k_max;
-                }
+                const float k = clampRezK(tables.sampleRezExp(dcw));
                 const float win = (p < 0.5f) ? (1.0f - 2.0f * p) : (2.0f - 2.0f * p);
-                uni = tables.sampleCos(k * p) * win * 1.40f;
+                uni = tables.sampleCosPos(k * p) * win * 1.40f;
                 break;
             }
             case Waveform::NULL_WAVE:
@@ -1065,6 +1349,19 @@ void setEgRate(int line, int eg_type, int stage, uint8_t value) {
             }
         }
     }
+    void setDetuneAll(int8_t sign, uint8_t octave, uint8_t note, uint8_t fine) {
+        const int8_t s = sign >= 0 ? 1 : -1;
+        const uint8_t o = octave > 3 ? 3 : octave;
+        const uint8_t n = note > 11 ? 11 : note;
+        const uint8_t f = fine > 60 ? 60 : fine;
+        for (auto& v : voices) {
+            v.detune_sign = s;
+            v.detune_octave = o;
+            v.detune_note = n;
+            v.detune_fine = f;
+        }
+        updateLiveDetune();
+    }
     void setDetuneOctave(uint8_t octave) { for (auto& v : voices) v.detune_octave = octave > 3 ? 3 : octave; updateLiveDetune(); }
     void setDetuneNote(uint8_t note) { for (auto& v : voices) v.detune_note = note > 11 ? 11 : note; updateLiveDetune(); }
     void setDetuneFine(uint8_t fine) { for (auto& v : voices) v.detune_fine = fine > 60 ? 60 : fine; updateLiveDetune(); }
@@ -1472,8 +1769,26 @@ void setEgRate(int line, int eg_type, int stage, uint8_t value) {
     }
 
     // Studio-clean high-headroom stereo float renderer with subtle per-voice pan spread & CZ-101 silk LPF
-    void processBlockStereo(float* outL, float* outR, uint32_t numSamples) {
+    // Returns true if the block was completely idle (output is exact 0.0f).
+    bool processBlockStereo(float* outL, float* outR, uint32_t numSamples) {
         const uint8_t limit = mono_mode ? 1 : max_polyphony;
+
+        uint8_t activeIdx[MaxVoices];
+        uint8_t nActive = 0;
+        for (uint8_t vi = 0; vi < limit; vi++) {
+            if (voices[vi].is_active) activeIdx[nActive++] = vi;
+        }
+
+        // Exact idle fast-path: 0 active voices and zeroed output filter state produces exact 0.0f.
+        if (nActive == 0 && silk_lpL == 0.0f && silk_lpR == 0.0f && warm_lpL == 0.0f && warm_lpR == 0.0f) {
+            for (uint32_t i = 0; i < numSamples; ++i) {
+                outL[i] = 0.0f;
+                outR[i] = 0.0f;
+            }
+            vibrato_lfo.release();
+            return true;
+        }
+
         const bool has_bend = (pitch_bend_value != 0);
         float pitch_bend_factor = 1.0f;
         if (has_bend) {
@@ -1493,116 +1808,304 @@ void setEgRate(int line, int eg_type, int stage, uint8_t value) {
         const bool do_porta = (portamento_enabled && portamento_time > 0);
         const uint32_t glide = 1 + static_cast<uint32_t>(portamento_time) * 16;
 
+        // Hoist per-block invariants out of the inner (sample x voice) loop
+        const float sr_inv = 1.0f / static_cast<float>(sample_rate > 8000u ? sample_rate : 44100u);
+        const float vib_norm = has_vib ? (static_cast<float>(vibrato_lfo.effectiveDepth()) * (1.0f / 99.0f)) : 0.0f;
+        const float thermal_depth = mono_mode ? (0.0006f + 0.0010f * vib_norm) : (0.00085f + 0.0023f * vib_norm);
+        const float thermal_depth_l2 = thermal_depth * 0.45f;
+        const bool non_l1_only = (line_select != LineSelectMode::LINE1_ONLY);
+
+        if (!do_porta) {
+            for (uint8_t ai = 0; ai < nActive; ai++) {
+                Voice& v = voices[activeIdx[ai]];
+                v.current_line1_base_phase_inc = v.target_line1_base_phase_inc;
+                v.current_line2_base_phase_inc = v.target_line2_base_phase_inc;
+                v.line1.base_phase_inc = v.current_line1_base_phase_inc;
+                v.line2.base_phase_inc = v.current_line2_base_phase_inc;
+            }
+        }
+
         // Clean polyphonic headroom: 4-8 note chords stay 100% linear & intermodulation-free!
         const float voice_gain = mono_mode ? 0.48f : 0.38f;
         // Subtle stereo voice pan weights (sum = 2.0, ±18% width in Poly; dead center in Mono)
         static constexpr float kPanL[8] = { 0.84f, 1.16f, 0.78f, 1.22f, 0.90f, 1.10f, 0.82f, 1.18f };
+        static constexpr float kDriftHz[8] = { 0.17f, 0.23f, 0.31f, 0.19f, 0.29f, 0.14f, 0.26f, 0.35f };
+        static constexpr float kVoiceCal[8] = {
+            0.0f, 0.00138f, -0.00121f, 0.00092f, -0.00148f, 0.00110f, -0.00086f, 0.00127f
+        };
 
-        for (uint32_t i = 0; i < numSamples; i++) {
-            int32_t lfo_mod = has_vib ? vibrato_lfo.nextSample() : 0;
-            float mixL = 0.0f, mixR = 0.0f;
+        // Voice-outer, sample-inner chunked rendering: preserves exact float addition order
+        // (voices 0..limit-1 summed in ascending order) while hoisting all per-voice invariants.
+        const bool need_l1 = ring_modulation || line_select != LineSelectMode::LINE2_ONLY;
+        const bool need_l2 = ring_modulation || line_select != LineSelectMode::LINE1_ONLY;
+        static constexpr uint32_t kChunk = 128u;
+        float mixL[kChunk];
+        float mixR[kChunk];
+        float lfoRatio[kChunk];
 
-            for (uint8_t vi = 0; vi < limit; vi++) {
+        uint32_t offset = 0;
+        while (offset < numSamples) {
+            const uint32_t chunk = (numSamples - offset) < kChunk ? (numSamples - offset) : kChunk;
+            if (has_vib) {
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    const int32_t lfo_mod = vibrato_lfo.nextSample();
+                    lfoRatio[i] = (static_cast<float>(lfo_mod) * (1.0f / 32768.0f)) * 0.092f;
+                }
+            }
+            for (uint32_t i = 0; i < chunk; ++i) {
+                mixL[i] = 0.0f;
+                mixR[i] = 0.0f;
+            }
+
+            for (uint8_t ai = 0; ai < nActive; ++ai) {
+                const uint8_t vi = activeIdx[ai];
                 Voice& v = voices[vi];
-                if (!v.is_active) continue;
+                const bool apply_vintage_wonk = has_vib || non_l1_only || (vi > 0);
+                const float drift_hz = kDriftHz[vi & 7];
+                const float voice_cal = mono_mode ? 0.0f : kVoiceCal[vi & 7];
+                const float l2m = static_cast<float>(v.line2_mix) * (1.0f / 65535.0f);
+                const float vel_gain = static_cast<float>(v.velocity_gain) * (1.0f / 65535.0f);
+                const float pL = mono_mode ? 1.0f : kPanL[vi & 7];
+                const float pR = mono_mode ? 1.0f : (2.0f - pL);
+                const bool v_noise = v.noise_modulation;
+                const bool l1_has_dco = (v.line1.dco_eg.current_level != 0 || v.line1.dco_eg.stages[0].level != 0);
+                const bool l2_has_dco = (v.line2.dco_eg.current_level != 0 || v.line2.dco_eg.stages[0].level != 0);
+                const bool l1_single_wave = (v.line1.wave2 == Waveform(0) || v.line1.wave2 == v.line1.wave1);
+                const bool l2_single_wave = (v.line2.wave2 == Waveform(0) || v.line2.wave2 == v.line2.wave1);
+                const bool use_fast_block = !v_noise && !l1_has_dco && !l2_has_dco
+                                            && (!need_l1 || l1_single_wave) && (!need_l2 || l2_single_wave);
 
-                if (do_porta) {
-                    int64_t diff1 = static_cast<int64_t>(v.target_line1_base_phase_inc) - v.current_line1_base_phase_inc;
-                    int64_t diff2 = static_cast<int64_t>(v.target_line2_base_phase_inc) - v.current_line2_base_phase_inc;
-                    v.current_line1_base_phase_inc += static_cast<int32_t>(diff1 / glide);
-                    v.current_line2_base_phase_inc += static_cast<int32_t>(diff2 / glide);
-                    if (diff1 > -2 && diff1 < 2) v.current_line1_base_phase_inc = v.target_line1_base_phase_inc;
-                    if (diff2 > -2 && diff2 < 2) v.current_line2_base_phase_inc = v.target_line2_base_phase_inc;
-                } else {
-                    v.current_line1_base_phase_inc = v.target_line1_base_phase_inc;
-                    v.current_line2_base_phase_inc = v.target_line2_base_phase_inc;
+                if (use_fast_block) {
+                    uint32_t l1Inc[kChunk];
+                    uint32_t l2Inc[kChunk];
+                    float raw1Buf[kChunk], dca1Buf[kChunk];
+                    float raw2Buf[kChunk], dca2Buf[kChunk];
+
+                    for (uint32_t i = 0; i < chunk; ++i) {
+                        if (do_porta) {
+                            if (v.current_line1_base_phase_inc != v.target_line1_base_phase_inc) {
+                                const int64_t diff1 = static_cast<int64_t>(v.target_line1_base_phase_inc) - v.current_line1_base_phase_inc;
+                                const int32_t step1 = (diff1 >= -2147483647LL && diff1 <= 2147483647LL)
+                                    ? (static_cast<int32_t>(diff1) / static_cast<int32_t>(glide))
+                                    : static_cast<int32_t>(diff1 / glide);
+                                v.current_line1_base_phase_inc += step1;
+                                if (diff1 > -2 && diff1 < 2) v.current_line1_base_phase_inc = v.target_line1_base_phase_inc;
+                            }
+                            if (v.current_line2_base_phase_inc != v.target_line2_base_phase_inc) {
+                                const int64_t diff2 = static_cast<int64_t>(v.target_line2_base_phase_inc) - v.current_line2_base_phase_inc;
+                                const int32_t step2 = (diff2 >= -2147483647LL && diff2 <= 2147483647LL)
+                                    ? (static_cast<int32_t>(diff2) / static_cast<int32_t>(glide))
+                                    : static_cast<int32_t>(diff2 / glide);
+                                v.current_line2_base_phase_inc += step2;
+                                if (diff2 > -2 && diff2 < 2) v.current_line2_base_phase_inc = v.target_line2_base_phase_inc;
+                            }
+                            v.line1.base_phase_inc = v.current_line1_base_phase_inc;
+                            v.line2.base_phase_inc = v.current_line2_base_phase_inc;
+                        }
+
+                        uint32_t line1_phase_inc = has_bend
+                            ? static_cast<uint32_t>(v.line1.base_phase_inc * pitch_bend_factor)
+                            : v.line1.base_phase_inc;
+                        uint32_t line2_phase_inc = has_bend
+                            ? static_cast<uint32_t>(v.line2.base_phase_inc * pitch_bend_factor)
+                            : v.line2.base_phase_inc;
+
+                        if (apply_vintage_wonk) {
+                            v.drift_phase += drift_hz * sr_inv;
+                            if (v.drift_phase >= 1.0f) v.drift_phase -= 1.0f;
+                            const float du = v.drift_phase * 2.0f - 1.0f;
+                            const float drift_sin = 4.0f * du * (1.0f - (du < 0.0f ? -du : du));
+
+                            const float base_mod = 1.0f + (has_vib ? lfoRatio[i] : 0.0f) + voice_cal;
+                            const float mod1 = base_mod + drift_sin * thermal_depth;
+                            const float mod2 = base_mod - drift_sin * thermal_depth_l2;
+                            line1_phase_inc = static_cast<uint32_t>(static_cast<float>(line1_phase_inc) * mod1);
+                            line2_phase_inc = static_cast<uint32_t>(static_cast<float>(line2_phase_inc) * mod2);
+                        }
+                        l1Inc[i] = line1_phase_inc;
+                        l2Inc[i] = line2_phase_inc;
+                    }
+                    if (chunk > 0) {
+                        v.line1.phase_inc = l1Inc[chunk - 1];
+                        v.line2.phase_inc = l2Inc[chunk - 1];
+                    }
+
+                    if (need_l1) v.line1.renderBlockFast(tables, l1Inc, raw1Buf, dca1Buf, chunk);
+                    if (need_l2) v.line2.renderBlockFast(tables, l2Inc, raw2Buf, dca2Buf, chunk);
+
+                    for (uint32_t i = 0; i < chunk; ++i) {
+                        const float raw1 = need_l1 ? raw1Buf[i] : 0.0f;
+                        const float dca1 = need_l1 ? dca1Buf[i] : 0.0f;
+                        const float raw2 = need_l2 ? raw2Buf[i] : 0.0f;
+                        const float dca2 = need_l2 ? dca2Buf[i] : 0.0f;
+
+                        const float s1 = raw1 * dca1;
+                        const float s2 = raw2 * dca2;
+
+                        float out = 0.0f;
+                        if (ring_modulation) {
+                            const float ring_amp = (raw1 * raw2) * dca1;
+                            out = (line_select == LineSelectMode::LINE1_2)
+                                ? ((s1 + ring_amp * l2m) * 0.58f)
+                                : (ring_amp * 0.92f);
+                        } else {
+                            const float s2_mix = s2 * l2m;
+                            switch (line_select) {
+                                case LineSelectMode::LINE1_ONLY: out = s1; break;
+                                case LineSelectMode::LINE2_ONLY: out = s2_mix; break;
+                                case LineSelectMode::LINE1_2_INV: out = (s1 - s2_mix) * 0.62f; break;
+                                case LineSelectMode::LINE1_2:
+                                default: out = (s1 + s2_mix) * 0.60f; break;
+                            }
+                        }
+
+                        float res = out * vel_gain;
+                        if (v.declick_val != 0.0f) {
+                            v.declick_val *= 0.972f;
+                            if (v.declick_val > -1e-24f && v.declick_val < 1e-24f) v.declick_val = 0.0f;
+                            res += v.declick_val;
+                        }
+                        v.last_out = res;
+
+                        const float vs = res * voice_gain;
+                        if (mono_mode) {
+                            mixL[i] += vs;
+                            mixR[i] += vs;
+                        } else {
+                            mixL[i] += vs * pL;
+                            mixR[i] += vs * pR;
+                        }
+                    }
+                    continue;
                 }
 
-                v.line1.base_phase_inc = v.current_line1_base_phase_inc;
-                v.line2.base_phase_inc = v.current_line2_base_phase_inc;
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    if (do_porta) {
+                        if (v.current_line1_base_phase_inc != v.target_line1_base_phase_inc) {
+                            const int64_t diff1 = static_cast<int64_t>(v.target_line1_base_phase_inc) - v.current_line1_base_phase_inc;
+                            const int32_t step1 = (diff1 >= -2147483647LL && diff1 <= 2147483647LL)
+                                ? (static_cast<int32_t>(diff1) / static_cast<int32_t>(glide))
+                                : static_cast<int32_t>(diff1 / glide);
+                            v.current_line1_base_phase_inc += step1;
+                            if (diff1 > -2 && diff1 < 2) v.current_line1_base_phase_inc = v.target_line1_base_phase_inc;
+                        }
+                        if (v.current_line2_base_phase_inc != v.target_line2_base_phase_inc) {
+                            const int64_t diff2 = static_cast<int64_t>(v.target_line2_base_phase_inc) - v.current_line2_base_phase_inc;
+                            const int32_t step2 = (diff2 >= -2147483647LL && diff2 <= 2147483647LL)
+                                ? (static_cast<int32_t>(diff2) / static_cast<int32_t>(glide))
+                                : static_cast<int32_t>(diff2 / glide);
+                            v.current_line2_base_phase_inc += step2;
+                            if (diff2 > -2 && diff2 < 2) v.current_line2_base_phase_inc = v.target_line2_base_phase_inc;
+                        }
+                        v.line1.base_phase_inc = v.current_line1_base_phase_inc;
+                        v.line2.base_phase_inc = v.current_line2_base_phase_inc;
+                    }
 
-                uint32_t line1_phase_inc = has_bend
-                    ? static_cast<uint32_t>(v.line1.base_phase_inc * pitch_bend_factor)
-                    : v.line1.base_phase_inc;
-                uint32_t line2_phase_inc = has_bend
-                    ? static_cast<uint32_t>(v.line2.base_phase_inc * pitch_bend_factor)
-                    : v.line2.base_phase_inc;
+                    uint32_t line1_phase_inc = has_bend
+                        ? static_cast<uint32_t>(v.line1.base_phase_inc * pitch_bend_factor)
+                        : v.line1.base_phase_inc;
+                    uint32_t line2_phase_inc = has_bend
+                        ? static_cast<uint32_t>(v.line2.base_phase_inc * pitch_bend_factor)
+                        : v.line2.base_phase_inc;
 
-                const uint32_t dco1_lvl = v.line1.dco_eg.current_level >> 16;
-                const uint32_t dco2_lvl = v.line2.dco_eg.current_level >> 16;
-                if (dco1_lvl > 0) {
-                    line1_phase_inc += static_cast<uint32_t>((static_cast<uint64_t>(line1_phase_inc) * dco1_lvl) >> 16);
-                }
-                if (dco2_lvl > 0) {
-                    line2_phase_inc += static_cast<uint32_t>((static_cast<uint64_t>(line2_phase_inc) * dco2_lvl) >> 16);
-                }
+                    const uint32_t dco1_lvl = v.line1.dco_eg.current_level >> 16;
+                    const uint32_t dco2_lvl = v.line2.dco_eg.current_level >> 16;
+                    if (dco1_lvl > 0) {
+                        line1_phase_inc += static_cast<uint32_t>((static_cast<uint64_t>(line1_phase_inc) * dco1_lvl) >> 16);
+                    }
+                    if (dco2_lvl > 0) {
+                        line2_phase_inc += static_cast<uint32_t>((static_cast<uint64_t>(line2_phase_inc) * dco2_lvl) >> 16);
+                    }
 
-                // Authentic 1984 aged-CZ vintage calibration tolerance & slow organic thermal wonk
-                // (Voice 0 dry Line-1-only stays dead-accurate for calibration tests; chords & dual-line patches breathe!)
-                const bool apply_vintage_wonk = has_vib || (line_select != LineSelectMode::LINE1_ONLY) || (vi > 0);
-                if (apply_vintage_wonk) {
-                    static constexpr float kDriftHz[8] = { 0.17f, 0.23f, 0.31f, 0.19f, 0.29f, 0.14f, 0.26f, 0.35f };
-                    // Fixed aged-hardware voice pitch tolerance in ratio (±2.5 cents; 1 cent ≈ 0.0005776)
-                    static constexpr float kVoiceCal[8] = {
-                        0.0f, 0.00138f, -0.00121f, 0.00092f, -0.00148f, 0.00110f, -0.00086f, 0.00127f
-                    };
-                    const float sr_inv = 1.0f / static_cast<float>(sample_rate > 8000u ? sample_rate : 44100u);
-                    v.drift_phase += kDriftHz[vi & 7] * sr_inv;
-                    if (v.drift_phase >= 1.0f) v.drift_phase -= 1.0f;
-                    const float du = v.drift_phase * 2.0f - 1.0f;
-                    const float drift_sin = 4.0f * du * (1.0f - (du < 0.0f ? -du : du));
+                    if (apply_vintage_wonk) {
+                        v.drift_phase += drift_hz * sr_inv;
+                        if (v.drift_phase >= 1.0f) v.drift_phase -= 1.0f;
+                        const float du = v.drift_phase * 2.0f - 1.0f;
+                        const float drift_sin = 4.0f * du * (1.0f - (du < 0.0f ? -du : du));
 
-                    const float vib_norm = has_vib ? (static_cast<float>(vibrato_lfo.effectiveDepth()) * (1.0f / 99.0f)) : 0.0f;
-                    // Half the old per-voice drift (was 0.0012+0.0020 mono, 0.0017+0.0046 poly).
-                    const float thermal_depth = mono_mode ? (0.0006f + 0.0010f * vib_norm) : (0.00085f + 0.0023f * vib_norm);
-                    const float voice_cal = mono_mode ? 0.0f : kVoiceCal[vi & 7];
-                    const float lfo_ratio = has_vib ? ((static_cast<float>(lfo_mod) * (1.0f / 32768.0f)) * 0.092f) : 0.0f;
+                        const float base_mod = 1.0f + (has_vib ? lfoRatio[i] : 0.0f) + voice_cal;
+                        const float mod1 = base_mod + drift_sin * thermal_depth;
+                        const float mod2 = base_mod - drift_sin * thermal_depth_l2;
+                        line1_phase_inc = static_cast<uint32_t>(static_cast<float>(line1_phase_inc) * mod1);
+                        line2_phase_inc = static_cast<uint32_t>(static_cast<float>(line2_phase_inc) * mod2);
+                    }
 
-                    const float mod1 = 1.0f + lfo_ratio + voice_cal + drift_sin * thermal_depth;
-                    // Tiny independent Line-2 analog drift (+0.45x opposite phase) for lush warm vintage depth
-                    const float mod2 = 1.0f + lfo_ratio + voice_cal - drift_sin * (thermal_depth * 0.45f);
-                    line1_phase_inc = static_cast<uint32_t>(static_cast<float>(line1_phase_inc) * mod1);
-                    line2_phase_inc = static_cast<uint32_t>(static_cast<float>(line2_phase_inc) * mod2);
-                }
+                    v.line1.phase_inc = line1_phase_inc;
+                    v.line2.phase_inc = line2_phase_inc;
 
-                v.line1.phase_inc = line1_phase_inc;
-                v.line2.phase_inc = line2_phase_inc;
+                    float dca1 = 0.0f, dca2 = 0.0f;
+                    const float raw1 = need_l1 ? v.line1.nextRawSampleFloat(tables, dca1, v_noise) : 0.0f;
+                    const float raw2 = need_l2 ? v.line2.nextRawSampleFloat(tables, dca2, v_noise) : 0.0f;
 
-                const float vs = v.processFloat(tables, line_select, ring_modulation) * voice_gain;
-                if (mono_mode) {
-                    mixL += vs;
-                    mixR += vs;
-                } else {
-                    const float pL = kPanL[vi & 7];
-                    mixL += vs * pL;
-                    mixR += vs * (2.0f - pL);
+                    const float s1 = raw1 * dca1;
+                    const float s2 = raw2 * dca2;
+
+                    float out = 0.0f;
+                    if (ring_modulation) {
+                        const float ring_amp = (raw1 * raw2) * dca1;
+                        out = (line_select == LineSelectMode::LINE1_2)
+                            ? ((s1 + ring_amp * l2m) * 0.58f)
+                            : (ring_amp * 0.92f);
+                    } else {
+                        const float s2_mix = s2 * l2m;
+                        switch (line_select) {
+                            case LineSelectMode::LINE1_ONLY: out = s1; break;
+                            case LineSelectMode::LINE2_ONLY: out = s2_mix; break;
+                            case LineSelectMode::LINE1_2_INV: out = (s1 - s2_mix) * 0.62f; break;
+                            case LineSelectMode::LINE1_2:
+                            default: out = (s1 + s2_mix) * 0.60f; break;
+                        }
+                    }
+
+                    float res = out * vel_gain;
+                    if (v.declick_val != 0.0f) {
+                        v.declick_val *= 0.972f;
+                        if (v.declick_val > -1e-24f && v.declick_val < 1e-24f) v.declick_val = 0.0f;
+                        res += v.declick_val;
+                    }
+                    v.last_out = res;
+
+                    const float vs = res * voice_gain;
+                    if (mono_mode) {
+                        mixL[i] += vs;
+                        mixR[i] += vs;
+                    } else {
+                        mixL[i] += vs * pL;
+                        mixR[i] += vs * pR;
+                    }
                 }
             }
 
-            // Authentic 1984 Casio CZ-101 analog output stage: ~11.8 kHz silk LPF + gentle +1.3 dB warm low-mid body
-            silk_lpL += (mixL - silk_lpL) * silk_coef;
-            silk_lpR += (mixR - silk_lpR) * silk_coef;
-            if (silk_lpL > -1e-24f && silk_lpL < 1e-24f) silk_lpL = 0.0f;
-            if (silk_lpR > -1e-24f && silk_lpR < 1e-24f) silk_lpR = 0.0f;
+            float* dstL = outL + offset;
+            float* dstR = outR + offset;
+            for (uint32_t i = 0; i < chunk; ++i) {
+                // Authentic 1984 Casio CZ-101 analog output stage: ~11.8 kHz silk LPF + gentle +1.3 dB warm low-mid body
+                silk_lpL += (mixL[i] - silk_lpL) * silk_coef;
+                silk_lpR += (mixR[i] - silk_lpR) * silk_coef;
+                if (silk_lpL > -1e-24f && silk_lpL < 1e-24f) silk_lpL = 0.0f;
+                if (silk_lpR > -1e-24f && silk_lpR < 1e-24f) silk_lpR = 0.0f;
 
-            warm_lpL += (silk_lpL - warm_lpL) * warm_coef;
-            warm_lpR += (silk_lpR - warm_lpR) * warm_coef;
-            if (warm_lpL > -1e-24f && warm_lpL < 1e-24f) warm_lpL = 0.0f;
-            if (warm_lpR > -1e-24f && warm_lpR < 1e-24f) warm_lpR = 0.0f;
+                warm_lpL += (silk_lpL - warm_lpL) * warm_coef;
+                warm_lpR += (silk_lpR - warm_lpR) * warm_coef;
+                if (warm_lpL > -1e-24f && warm_lpL < 1e-24f) warm_lpL = 0.0f;
+                if (warm_lpR > -1e-24f && warm_lpR < 1e-24f) warm_lpR = 0.0f;
 
-            float fL = silk_lpL + warm_lpL * 0.16f;
-            float fR = silk_lpR + warm_lpR * 0.16f;
+                float fL = silk_lpL + warm_lpL * 0.16f;
+                float fR = silk_lpR + warm_lpR * 0.16f;
 
-            if (has_drive) {
-                const float xL = fL * drive_amount; const float aL = xL < 0.0f ? -xL : xL; fL = xL / (1.0f + 0.50f * aL);
-                const float xR = fR * drive_amount; const float aR = xR < 0.0f ? -xR : xR; fR = xR / (1.0f + 0.50f * aR);
+                if (has_drive) {
+                    const float xL = fL * drive_amount; const float aL = xL < 0.0f ? -xL : xL; fL = xL / (1.0f + 0.50f * aL);
+                    const float xR = fR * drive_amount; const float aR = xR < 0.0f ? -xR : xR; fR = xR / (1.0f + 0.50f * aR);
+                }
+                dstL[i] = fL * vol;
+                dstR[i] = fR * vol;
             }
-            outL[i] = fL * vol;
-            outR[i] = fR * vol;
+            offset += chunk;
         }
 
         bool any_active = false;
-        for (uint8_t vi = 0; vi < limit; vi++) {
+        for (uint8_t ai = 0; ai < nActive; ai++) {
+            const uint8_t vi = activeIdx[ai];
             if (voices[vi].shouldRelease(numSamples, line_select, ring_modulation)) {
                 voices[vi].is_active = false;
                 voices[vi].last_out = 0.0f;
@@ -1611,6 +2114,7 @@ void setEgRate(int line, int eg_type, int stage, uint8_t value) {
             if (voices[vi].is_active) any_active = true;
         }
         if (!any_active) vibrato_lfo.release();
+        return false;
     }
 };
 

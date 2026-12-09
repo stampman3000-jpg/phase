@@ -74,6 +74,9 @@ public:
     void prepare (float sr)
     {
         sr_ = sr > 8000.0f ? sr : 44100.0f;
+        ms_ = sr_ * 0.001f;
+        inc1_ = 0.52f / sr_;
+        inc2_ = 1.14f / sr_;
         lpCoef_ = 1.0f - std::exp (-kTwoPi * 11000.0f / sr_);
         reset();
     }
@@ -83,10 +86,30 @@ public:
         bufL_.fill (0.0f); bufR_.fill (0.0f);
         pos_ = 0; ph1_ = 0.0f; ph2_ = 0.37f;
         lpL_ = lpR_ = 0.0f;
+        silentSamples_ = kBuf;
     }
 
-    inline void process (float* outL, float* outR, int n, float mix)
+    // Returns true if output is guaranteed exact 0.0f.
+    inline bool process (float* outL, float* outR, int n, float mix, bool inputSilent = false)
     {
+        if (inputSilent && silentSamples_ >= kBuf && lpL_ == 0.0f && lpR_ == 0.0f)
+        {
+            pos_ = (pos_ + n) & kMask;
+            if (mix > 0.005f)
+            {
+                const float inc1 = inc1_;
+                const float inc2 = inc2_;
+                float p1 = ph1_, p2 = ph2_;
+                for (int i = 0; i < n; ++i)
+                {
+                    p1 += inc1; if (p1 >= 1.0f) p1 -= 1.0f;
+                    p2 += inc2; if (p2 >= 1.0f) p2 -= 1.0f;
+                }
+                ph1_ = p1; ph2_ = p2;
+            }
+            return true;
+        }
+
         if (mix <= 0.005f)
         {
             for (int i = 0; i < n; ++i)
@@ -95,12 +118,13 @@ public:
                 bufR_[(size_t) pos_] = outR[i];
                 pos_ = (pos_ + 1) & kMask;
             }
-            return;
+            silentSamples_ = inputSilent ? std::min (kBuf, silentSamples_ + n) : 0;
+            return inputSilent;
         }
 
-        const float ms   = sr_ * 0.001f;
-        const float inc1 = 0.52f / sr_;
-        const float inc2 = 1.14f / sr_;
+        const float ms   = ms_;
+        const float inc1 = inc1_;
+        const float inc2 = inc2_;
         const float wet  = 0.72f * mix;
         const float dry  = 1.0f - 0.16f * mix;
 
@@ -137,6 +161,8 @@ public:
             outR[i] = xR * dry + lpR_ * wet;
             pos_ = (pos_ + 1) & kMask;
         }
+        silentSamples_ = inputSilent ? std::min (kBuf, silentSamples_ + n) : 0;
+        return false;
     }
 
 private:
@@ -150,9 +176,9 @@ private:
         return b[(size_t) i0] + frac * (b[(size_t) i1] - b[(size_t) i0]);
     }
 
-    float sr_ = 44100.0f, lpCoef_ = 0.68f;
+    float sr_ = 44100.0f, ms_ = 44.1f, inc1_ = 0.52f / 44100.0f, inc2_ = 1.14f / 44100.0f, lpCoef_ = 0.68f;
     std::array<float, kBuf> bufL_ {}, bufR_ {};
-    int   pos_ = 0;
+    int   pos_ = 0, silentSamples_ = kBuf;
     float ph1_ = 0.0f, ph2_ = 0.37f;
     float lpL_ = 0.0f, lpR_ = 0.0f;
 };
@@ -182,17 +208,27 @@ public:
         ap2L_.fill (0.0f); ap2R_.fill (0.0f);
         pos_ = ap1Pos_ = ap2Pos_ = tail_ = 0;
         lpL_ = lpR_ = hpL_ = hpR_ = 0.0f;
+        clearedSamples_ = kMaxDly;
+        cachedBpm_ = -1.0;
+        cachedDec_ = -1.0f;
     }
 
-    inline void process (float* bufL, float* bufR, int n, float sendNorm, float decayNorm, double bpm)
+    // Returns true if Space FX was inactive (buffers untouched).
+    inline bool process (float* bufL, float* bufR, int n, float sendNorm, float decayNorm, double bpm)
     {
         const float send = clampf (sendNorm, 0.0f, 1.0f);
         const float dec  = clampf (decayNorm, 0.0f, 1.0f);
 
-        // Tempo-synced asymmetric stereo ping-pong (3/8 beat L, 1/2 beat R for lush wide ambient wash)
-        const float beatSec = (float) (60.0 / std::max (50.0, std::min (240.0, bpm)));
-        const int dL = clampi ((int) (beatSec * 0.75f * sr_), 512, kMaxDly - 2);
-        const int dR = clampi ((int) (beatSec * 1.00f * sr_), 512, kMaxDly - 2);
+        // Tempo-synced asymmetric stereo ping-pong (cached per BPM to avoid f64 divide per block)
+        if (bpm != cachedBpm_)
+        {
+            cachedBpm_ = bpm;
+            const float beatSec = (float) (60.0 / std::max (50.0, std::min (240.0, bpm)));
+            cachedDL_ = clampi ((int) (beatSec * 0.75f * sr_), 512, kMaxDly - 2);
+            cachedDR_ = clampi ((int) (beatSec * 1.00f * sr_), 512, kMaxDly - 2);
+        }
+        const int dL = cachedDL_;
+        const int dR = cachedDR_;
         const int dMax = std::max (dL, dR);
 
         if (send > 0.002f)
@@ -201,17 +237,32 @@ public:
         const bool active = (send > 0.002f || tail_ > 0);
         if (! active)
         {
-            for (int i = 0; i < n; ++i)
+            if (clearedSamples_ < kMaxDly)
             {
-                dlyL_[(size_t) pos_] = 0.0f;
-                dlyR_[(size_t) pos_] = 0.0f;
-                if (++pos_ >= kMaxDly) pos_ = 0;
+                for (int i = 0; i < n; ++i)
+                {
+                    dlyL_[(size_t) pos_] = 0.0f;
+                    dlyR_[(size_t) pos_] = 0.0f;
+                    if (++pos_ >= kMaxDly) pos_ = 0;
+                }
+                clearedSamples_ = std::min (kMaxDly, clearedSamples_ + n);
             }
-            return;
+            else
+            {
+                pos_ += n;
+                while (pos_ >= kMaxDly) pos_ -= kMaxDly;
+            }
+            return true;
         }
+        clearedSamples_ = 0;
 
-        // Smooth feedback curve: 0.24 (tight room/slap) -> 0.84 (lush floating Aphex cloud, always stable)
-        const float fb   = 0.24f + 0.60f * std::pow (dec, 0.85f);
+        // Smooth feedback curve (cached per decayNorm to avoid std::pow every block)
+        if (dec != cachedDec_)
+        {
+            cachedDec_ = dec;
+            cachedFb_ = 0.24f + 0.60f * std::pow (dec, 0.85f);
+        }
+        const float fb   = cachedFb_;
         const float diff = 0.35f + 0.25f * dec;
         float peak = 0.0f;
 
@@ -289,6 +340,7 @@ public:
                     lpL_ = lpR_ = hpL_ = hpR_ = 0.0f;
             }
         }
+        return false;
     }
 
 private:
@@ -297,6 +349,9 @@ private:
     std::array<float, kAp1>    ap1L_ {}, ap1R_ {};
     std::array<float, kAp2>    ap2L_ {}, ap2R_ {};
     int pos_ = 0, ap1Pos_ = 0, ap2Pos_ = 0, apLen1_ = 761, apLen2_ = 1277, tail_ = 0;
+    int clearedSamples_ = kMaxDly, cachedDL_ = 16537, cachedDR_ = 22050;
+    double cachedBpm_ = -1.0;
+    float cachedDec_ = -1.0f, cachedFb_ = 0.60f;
     float lpL_ = 0.0f, lpR_ = 0.0f, hpL_ = 0.0f, hpR_ = 0.0f;
 };
 
@@ -378,9 +433,16 @@ public:
         if (numSamples <= 0) return;
         syncParams (p);
 
-        core_.processBlockStereo (outL, outR, static_cast<uint32_t> (numSamples));
-        chorus_.process (outL, outR, numSamples, clampf (p.chorus, 0.0f, 1.0f));
-        space_.process (outL, outR, numSamples, clampf (p.spaceSend, 0.0f, 1.0f), clampf (p.spaceDecay, 0.0f, 1.0f), bpm);
+        const bool coreSilent = core_.processBlockStereo (outL, outR, static_cast<uint32_t> (numSamples));
+        const bool chorusSilent = chorus_.process (outL, outR, numSamples, clampf (p.chorus, 0.0f, 1.0f), coreSilent);
+        const bool spaceInactive = space_.process (outL, outR, numSamples, clampf (p.spaceSend, 0.0f, 1.0f), clampf (p.spaceDecay, 0.0f, 1.0f), bpm);
+
+        if (chorusSilent && spaceInactive)
+        {
+            outPeakL_ *= 0.86f;
+            outPeakR_ *= 0.86f;
+            return;
+        }
 
         float pkL = 0.0f, pkR = 0.0f;
         for (int i = 0; i < numSamples; ++i)
@@ -438,45 +500,59 @@ private:
 
     void syncParams (const SynthParams& p)
     {
-        if (paramsApplied_ && paramsEqual (p, lastParams_))
+        const bool first = ! paramsApplied_;
+        if (! first && paramsEqual (p, lastParams_))
             return;
+        const SynthParams prev = lastParams_;
         lastParams_ = p;
         paramsApplied_ = true;
 
-        core_.setLineSelect (static_cast<CrispyZebra::LineSelectMode> (clampi (p.lineMode, 0, 3)));
-        core_.setLine1Wave1 (static_cast<uint8_t> (clampi (p.l1Wave1, 0, 7) + 1));
-        core_.setLine1Wave2 (static_cast<uint8_t> (clampi (p.l1Wave2, 0, 8)));
-        core_.setLine2Wave1 (static_cast<uint8_t> (clampi (p.l2Wave1, 0, 7) + 1));
-        core_.setLine2Wave2 (static_cast<uint8_t> (clampi (p.l2Wave2, 0, 8)));
+        if (first || p.lineMode != prev.lineMode)
+            core_.setLineSelect (static_cast<CrispyZebra::LineSelectMode> (clampi (p.lineMode, 0, 3)));
+        if (first || p.l1Wave1 != prev.l1Wave1)
+            core_.setLine1Wave1 (static_cast<uint8_t> (clampi (p.l1Wave1, 0, 7) + 1));
+        if (first || p.l1Wave2 != prev.l1Wave2)
+            core_.setLine1Wave2 (static_cast<uint8_t> (clampi (p.l1Wave2, 0, 8)));
+        if (first || p.l2Wave1 != prev.l2Wave1)
+            core_.setLine2Wave1 (static_cast<uint8_t> (clampi (p.l2Wave1, 0, 7) + 1));
+        if (first || p.l2Wave2 != prev.l2Wave2)
+            core_.setLine2Wave2 (static_cast<uint8_t> (clampi (p.l2Wave2, 0, 8)));
 
-        const int mm = clampi (p.modMode, 0, 3);
-        core_.setRingModulation (mm == 1 || mm == 3);
-        core_.setNoiseModulation (mm == 2 || mm == 3);
+        if (first || p.modMode != prev.modMode)
+        {
+            const int mm = clampi (p.modMode, 0, 3);
+            core_.setRingModulation (mm == 1 || mm == 3);
+            core_.setNoiseModulation (mm == 2 || mm == 3);
+        }
 
-        const int totalCents = clampi (p.l2Oct, -2, 2) * 1200
-                             + clampi (p.l2Semi, -12, 12) * 100
-                             + clampi (p.l2Fine, -60, 60);
-        const int8_t sign = totalCents < 0 ? -1 : 1;
-        const int absCents = std::abs (totalCents);
-        const int oct  = std::min (3, absCents / 1200);
-        const int rem1 = absCents - oct * 1200;
-        const int semi = std::min (11, rem1 / 100);
-        const int rem2 = rem1 - semi * 100;
-        const int fine = std::min (60, (rem2 * 60 + 50) / 100);
-        core_.setDetuneSign (sign);
-        core_.setDetuneOctave (static_cast<uint8_t> (oct));
-        core_.setDetuneNote (static_cast<uint8_t> (semi));
-        core_.setDetuneFine (static_cast<uint8_t> (fine));
+        if (first || p.l2Oct != prev.l2Oct || p.l2Semi != prev.l2Semi || p.l2Fine != prev.l2Fine)
+        {
+            const int totalCents = clampi (p.l2Oct, -2, 2) * 1200
+                                 + clampi (p.l2Semi, -12, 12) * 100
+                                 + clampi (p.l2Fine, -60, 60);
+            const int8_t sign = totalCents < 0 ? -1 : 1;
+            const int absCents = std::abs (totalCents);
+            const int oct  = std::min (3, absCents / 1200);
+            const int rem1 = absCents - oct * 1200;
+            const int semi = std::min (11, rem1 / 100);
+            const int rem2 = rem1 - semi * 100;
+            const int fine = std::min (60, (rem2 * 60 + 50) / 100);
+            core_.setDetuneAll (sign, static_cast<uint8_t> (oct), static_cast<uint8_t> (semi), static_cast<uint8_t> (fine));
+        }
 
         // Live real-time DCW Timbre & DCW Env Depth
-        const float l2Dcw  = clampf (p.l2Dcw, 0.0f, 1.0f);
-        const float timbre = clampf (p.dcwTimbre, 0.0f, 1.0f);
-        const float envAmt = clampf (p.dcwEnv, 0.0f, 1.0f);
-        core_.setDcwFloor    (1, static_cast<uint16_t> (timbre * 65535.0f));
-        core_.setDcwFloor    (2, static_cast<uint16_t> (timbre * l2Dcw * 65535.0f));
-        core_.setDcwEnvScale (1, static_cast<uint16_t> (envAmt * 65535.0f));
-        core_.setDcwEnvScale (2, static_cast<uint16_t> (envAmt * l2Dcw * 65535.0f));
-        core_.setLine2Mix    (static_cast<uint16_t> (clampf (p.l2Mix, 0.0f, 1.0f) * 65535.0f));
+        if (first || p.dcwTimbre != prev.dcwTimbre || p.dcwEnv != prev.dcwEnv || p.l2Dcw != prev.l2Dcw)
+        {
+            const float l2Dcw  = clampf (p.l2Dcw, 0.0f, 1.0f);
+            const float timbre = clampf (p.dcwTimbre, 0.0f, 1.0f);
+            const float envAmt = clampf (p.dcwEnv, 0.0f, 1.0f);
+            core_.setDcwFloor    (1, static_cast<uint16_t> (timbre * 65535.0f));
+            core_.setDcwFloor    (2, static_cast<uint16_t> (timbre * l2Dcw * 65535.0f));
+            core_.setDcwEnvScale (1, static_cast<uint16_t> (envAmt * 65535.0f));
+            core_.setDcwEnvScale (2, static_cast<uint16_t> (envAmt * l2Dcw * 65535.0f));
+        }
+        if (first || p.l2Mix != prev.l2Mix)
+            core_.setLine2Mix    (static_cast<uint16_t> (clampf (p.l2Mix, 0.0f, 1.0f) * 65535.0f));
 
         // Bipolar Line 2 Envelope Offset (-1 = snappy transient/tine; +1 = slow blooming pad layer)
         const float ofs = clampf (p.l2EnvOfs, -1.0f, 1.0f);
@@ -485,82 +561,117 @@ private:
                 return clampf (baseT * (1.0f + ofs * (isAttack ? 0.85f : 0.58f)), 0.0f, 1.0f);
             return clampf (baseT + ofs * (isAttack ? 0.34f : 0.24f), 0.0f, 1.0f);
         };
+        const bool ofsChanged = first || p.l2EnvOfs != prev.l2EnvOfs;
 
-        const uint8_t dcwSusL  = static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.dcwSus, 0.0f, 1.0f) * 99.0f), 0, 99));
-        const float l2SusScale = ofs < -0.05f ? clampf (1.0f + ofs * 0.85f, 0.06f, 1.0f) : 1.0f;
-        const uint8_t dcwSusL2 = static_cast<uint8_t> (clampi ((int) std::lround ((float) dcwSusL * l2SusScale), 0, 99));
+        if (ofsChanged || p.dcwAtt != prev.dcwAtt || p.dcwDec != prev.dcwDec || p.dcwSus != prev.dcwSus || p.dcwRel != prev.dcwRel)
+        {
+            const uint8_t dcwSusL  = static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.dcwSus, 0.0f, 1.0f) * 99.0f), 0, 99));
+            const float l2SusScale = ofs < -0.05f ? clampf (1.0f + ofs * 0.85f, 0.06f, 1.0f) : 1.0f;
+            const uint8_t dcwSusL2 = static_cast<uint8_t> (clampi ((int) std::lround ((float) dcwSusL * l2SusScale), 0, 99));
 
-        core_.setEgRateDirect (1, 1, 0, timeToStep (p.dcwAtt));
-        core_.setEgLevel      (1, 1, 0, 99);
-        core_.setEgRateDirect (1, 1, 1, timeToStep (p.dcwDec));
-        core_.setEgLevel      (1, 1, 1, dcwSusL);
-        core_.setEgRateDirect (1, 1, 2, timeToStep (p.dcwRel));
-        core_.setEgLevel      (1, 1, 2, 0);
-        core_.setEgSustainPoint (1, 1, 1);
-        core_.setEgEndPoint     (1, 1, 2);
+            if (first || p.dcwAtt != prev.dcwAtt) core_.setEgRateDirect (1, 1, 0, timeToStep (p.dcwAtt));
+            if (first) core_.setEgLevel (1, 1, 0, 99);
+            if (first || p.dcwDec != prev.dcwDec) core_.setEgRateDirect (1, 1, 1, timeToStep (p.dcwDec));
+            if (first || p.dcwSus != prev.dcwSus) core_.setEgLevel (1, 1, 1, dcwSusL);
+            if (first || p.dcwRel != prev.dcwRel) core_.setEgRateDirect (1, 1, 2, timeToStep (p.dcwRel));
+            if (first)
+            {
+                core_.setEgLevel (1, 1, 2, 0);
+                core_.setEgSustainPoint (1, 1, 1);
+                core_.setEgEndPoint (1, 1, 2);
+            }
 
-        core_.setEgRateDirect (2, 1, 0, timeToStep (shiftTime (p.dcwAtt, true)));
-        core_.setEgLevel      (2, 1, 0, 99);
-        core_.setEgRateDirect (2, 1, 1, timeToStep (shiftTime (p.dcwDec, false)));
-        core_.setEgLevel      (2, 1, 1, dcwSusL2);
-        core_.setEgRateDirect (2, 1, 2, timeToStep (shiftTime (p.dcwRel, false)));
-        core_.setEgLevel      (2, 1, 2, 0);
-        core_.setEgSustainPoint (2, 1, 1);
-        core_.setEgEndPoint     (2, 1, 2);
+            if (ofsChanged || p.dcwAtt != prev.dcwAtt) core_.setEgRateDirect (2, 1, 0, timeToStep (shiftTime (p.dcwAtt, true)));
+            if (first) core_.setEgLevel (2, 1, 0, 99);
+            if (ofsChanged || p.dcwDec != prev.dcwDec) core_.setEgRateDirect (2, 1, 1, timeToStep (shiftTime (p.dcwDec, false)));
+            if (ofsChanged || p.dcwSus != prev.dcwSus) core_.setEgLevel (2, 1, 1, dcwSusL2);
+            if (ofsChanged || p.dcwRel != prev.dcwRel) core_.setEgRateDirect (2, 1, 2, timeToStep (shiftTime (p.dcwRel, false)));
+            if (first)
+            {
+                core_.setEgLevel (2, 1, 2, 0);
+                core_.setEgSustainPoint (2, 1, 1);
+                core_.setEgEndPoint (2, 1, 2);
+            }
+        }
 
-        const uint8_t dcaSusL  = static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.dcaSus, 0.0f, 1.0f) * 99.0f), 0, 99));
-        const uint8_t dcaSusL2 = static_cast<uint8_t> (clampi ((int) std::lround ((float) dcaSusL * l2SusScale), 0, 99));
+        if (ofsChanged || p.dcaAtt != prev.dcaAtt || p.dcaDec != prev.dcaDec || p.dcaSus != prev.dcaSus || p.dcaRel != prev.dcaRel)
+        {
+            const uint8_t dcaSusL  = static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.dcaSus, 0.0f, 1.0f) * 99.0f), 0, 99));
+            const float l2SusScale = ofs < -0.05f ? clampf (1.0f + ofs * 0.85f, 0.06f, 1.0f) : 1.0f;
+            const uint8_t dcaSusL2 = static_cast<uint8_t> (clampi ((int) std::lround ((float) dcaSusL * l2SusScale), 0, 99));
 
-        core_.setEgRateDirect (1, 2, 0, timeToStep (p.dcaAtt));
-        core_.setEgLevel      (1, 2, 0, 99);
-        core_.setEgRateDirect (1, 2, 1, timeToStep (p.dcaDec));
-        core_.setEgLevel      (1, 2, 1, dcaSusL);
-        core_.setEgRateDirect (1, 2, 2, timeToStep (p.dcaRel));
-        core_.setEgLevel      (1, 2, 2, 0);
-        core_.setEgSustainPoint (1, 2, 1);
-        core_.setEgEndPoint     (1, 2, 2);
+            if (first || p.dcaAtt != prev.dcaAtt) core_.setEgRateDirect (1, 2, 0, timeToStep (p.dcaAtt));
+            if (first) core_.setEgLevel (1, 2, 0, 99);
+            if (first || p.dcaDec != prev.dcaDec) core_.setEgRateDirect (1, 2, 1, timeToStep (p.dcaDec));
+            if (first || p.dcaSus != prev.dcaSus) core_.setEgLevel (1, 2, 1, dcaSusL);
+            if (first || p.dcaRel != prev.dcaRel) core_.setEgRateDirect (1, 2, 2, timeToStep (p.dcaRel));
+            if (first)
+            {
+                core_.setEgLevel (1, 2, 2, 0);
+                core_.setEgSustainPoint (1, 2, 1);
+                core_.setEgEndPoint (1, 2, 2);
+            }
 
-        core_.setEgRateDirect (2, 2, 0, timeToStep (shiftTime (p.dcaAtt, true)));
-        core_.setEgLevel      (2, 2, 0, 99);
-        core_.setEgRateDirect (2, 2, 1, timeToStep (shiftTime (p.dcaDec, false)));
-        core_.setEgLevel      (2, 2, 1, dcaSusL2);
-        core_.setEgRateDirect (2, 2, 2, timeToStep (shiftTime (p.dcaRel, false)));
-        core_.setEgLevel      (2, 2, 2, 0);
-        core_.setEgSustainPoint (2, 2, 1);
-        core_.setEgEndPoint     (2, 2, 2);
+            if (ofsChanged || p.dcaAtt != prev.dcaAtt) core_.setEgRateDirect (2, 2, 0, timeToStep (shiftTime (p.dcaAtt, true)));
+            if (first) core_.setEgLevel (2, 2, 0, 99);
+            if (ofsChanged || p.dcaDec != prev.dcaDec) core_.setEgRateDirect (2, 2, 1, timeToStep (shiftTime (p.dcaDec, false)));
+            if (ofsChanged || p.dcaSus != prev.dcaSus) core_.setEgLevel (2, 2, 1, dcaSusL2);
+            if (ofsChanged || p.dcaRel != prev.dcaRel) core_.setEgRateDirect (2, 2, 2, timeToStep (shiftTime (p.dcaRel, false)));
+            if (first)
+            {
+                core_.setEgLevel (2, 2, 2, 0);
+                core_.setEgSustainPoint (2, 2, 1);
+                core_.setEgEndPoint (2, 2, 2);
+            }
+        }
 
         // DCO Pitch Envelope
-        const float pEnv = clampf (p.pitchEnv, 0.0f, 1.0f);
-        const uint8_t pPeak = pEnv <= 0.005f ? 0 : static_cast<uint8_t> (clampi ((int) std::lround (pEnv * 99.0f), 1, 99));
-        const uint32_t pDecStep = timeToStep (p.pitchDec);
-        for (int line = 1; line <= 2; ++line)
+        if (first || p.pitchEnv != prev.pitchEnv || p.pitchDec != prev.pitchDec)
         {
-            core_.setEgRateDirect (line, 0, 0, 0xFFFFFFFFu);
-            core_.setEgLevel      (line, 0, 0, pPeak);
-            core_.setEgRateDirect (line, 0, 1, pDecStep);
-            core_.setEgLevel      (line, 0, 1, 0);
-            core_.setEgSustainPoint (line, 0, 0xFF);
-            core_.setEgEndPoint     (line, 0, 1);
+            const float pEnv = clampf (p.pitchEnv, 0.0f, 1.0f);
+            const uint8_t pPeak = pEnv <= 0.005f ? 0 : static_cast<uint8_t> (clampi ((int) std::lround (pEnv * 99.0f), 1, 99));
+            const uint32_t pDecStep = timeToStep (p.pitchDec);
+            for (int line = 1; line <= 2; ++line)
+            {
+                if (first) core_.setEgRateDirect (line, 0, 0, 0xFFFFFFFFu);
+                core_.setEgLevel (line, 0, 0, pPeak);
+                core_.setEgRateDirect (line, 0, 1, pDecStep);
+                if (first)
+                {
+                    core_.setEgLevel (line, 0, 1, 0);
+                    core_.setEgSustainPoint (line, 0, 0xFF);
+                    core_.setEgEndPoint (line, 0, 1);
+                }
+            }
         }
 
-        core_.setVibratoRate  (static_cast<uint16_t> (clampi ((int) std::lround (clampf (p.vibRate,  0.0f, 1.0f) * 99.0f), 0, 99)));
-        core_.setVibratoDepth (static_cast<uint16_t> (clampi ((int) std::lround (clampf (p.vibDepth, 0.0f, 1.0f) * 99.0f), 0, 99)));
+        if (first || p.vibRate != prev.vibRate)
+            core_.setVibratoRate  (static_cast<uint16_t> (clampi ((int) std::lround (clampf (p.vibRate,  0.0f, 1.0f) * 99.0f), 0, 99)));
+        if (first || p.vibDepth != prev.vibDepth)
+            core_.setVibratoDepth (static_cast<uint16_t> (clampi ((int) std::lround (clampf (p.vibDepth, 0.0f, 1.0f) * 99.0f), 0, 99)));
 
-        const int vm = clampi (p.voiceMode, 0, 2);
-        if (vm == 2)
+        if (first || p.voiceMode != prev.voiceMode)
         {
-            core_.setMonoMode (true);
-            core_.setMaxPolyphony (1);
-        }
-        else
-        {
-            core_.setMonoMode (false);
-            core_.setMaxPolyphony (vm == 1 ? 4 : 8);
+            const int vm = clampi (p.voiceMode, 0, 2);
+            if (vm == 2)
+            {
+                core_.setMonoMode (true);
+                core_.setMaxPolyphony (1);
+            }
+            else
+            {
+                core_.setMonoMode (false);
+                core_.setMaxPolyphony (vm == 1 ? 4 : 8);
+            }
         }
 
-        core_.setPortamentoEnabled (p.glide > 0.01f);
-        core_.setPortamentoTime (static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.glide, 0.0f, 1.0f) * 99.0f), 0, 99)));
-        core_.setMasterVolume (static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.volume, 0.0f, 1.0f) * 99.0f), 0, 99)));
+        if (first || p.glide != prev.glide)
+        {
+            core_.setPortamentoEnabled (p.glide > 0.01f);
+            core_.setPortamentoTime (static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.glide, 0.0f, 1.0f) * 99.0f), 0, 99)));
+        }
+        if (first || p.volume != prev.volume)
+            core_.setMasterVolume (static_cast<uint8_t> (clampi ((int) std::lround (clampf (p.volume, 0.0f, 1.0f) * 99.0f), 0, 99)));
     }
 
     double sr_ = 44100.0;
