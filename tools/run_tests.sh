@@ -10,6 +10,19 @@ mkdir -p "$TMP"
 echo "== Q-Link map validation =="
 python3 "$ROOT/tests/test_qlinks.py"
 
+echo "== Bank loader unit tests =="
+clang++ -std=c++17 -O2 -Wall -Wextra "$ROOT/tests/test_banks.cpp" -o "$TMP/test_banks"
+"$TMP/test_banks" "$ROOT/tests/fixtures"
+
+if [ -n "$MPC_SDK" ] && [ -f "$MPC_SDK/framework/mpc_plugin.h" ]; then
+  echo ""
+  echo "== Plugin compatibility & 1.0.2 chunk / post-chunk guard tests =="
+  clang++ -std=c++17 -O2 -Wall -Wextra -pthread -I "$MPC_SDK/framework" \
+    "$ROOT/tests/test_plugin_compat.cpp" -o "$TMP/test_plugin_compat"
+  "$TMP/test_plugin_compat"
+fi
+
+echo ""
 echo "== 1/3: Phase Distortion Tuning, Waveforms, Space FX & 32-Preset Suite =="
 clang++ -std=c++17 -O3 -Wall -Wextra "$ROOT/tests/test_phase.cpp" -o "$TMP/test_phase"
 "$TMP/test_phase"

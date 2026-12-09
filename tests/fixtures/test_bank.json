@@ -1,0 +1,38 @@
+{
+  "title": "Fixture Bank",
+  "base": {
+    "volume": 80,
+    "line_mode": 2,
+    "l1_wave1": 0,
+    "l1_wave2": 0,
+    "mod_mode": 0,
+    "dcw_timbre": 25,
+    "dcw_env": 40,
+    "chorus": 20,
+    "voice_mode": 0
+  },
+  "candidates": [
+    {
+      "name": "Fixture Sine",
+      "category": "Keys",
+      "params": {
+        "l1_wave1": 3,
+        "dcw_timbre": 15,
+        "l2_oct": 3,
+        "l2_mix": 35,
+        "space_send": 25
+      }
+    },
+    {
+      "name": "Fixture Pluck",
+      "category": "Playful",
+      "params": {
+        "l1_wave1": 5,
+        "dcw_timbre": 120,
+        "l2_fine": -99,
+        "meter_l": 7,
+        "unknown_param": 42
+      }
+    }
+  ]
+}

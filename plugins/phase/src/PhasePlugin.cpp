@@ -2,6 +2,7 @@
 // Built on CrispyZebra fixed-point C++ engine & official Akai MPC Plugin Builder SDK.
 // Copyright (C) 2026 Stampman3000 — GNU General Public License v3.0 or later.
 
+#include "../../../bridge/PhaseBankLoader.h"
 #include "../../../bridge/PhasePresets.h"
 #include "../../../dsp/PhaseEngine.h"
 #include "mpc_plugin.h"
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -74,6 +76,7 @@ public:
     {
         registerAllParams();
         registerFactoryPresets();
+        registerExpansionPresets();
 
         for (auto& d : uiDirty_) d.store (false, std::memory_order_relaxed);
         setProgram (0);
@@ -210,7 +213,52 @@ public:
         activeVoicesAtomic_.store (engine_->activeVoices(), std::memory_order_relaxed);
     }
 
+    static AEffect* createVstEffect (audioMasterCallback host)
+    {
+        if (host != nullptr && host (nullptr, audioMasterVersion, 0, 0, nullptr, 0.0f) == 0)
+            return nullptr;
+        auto* effect = mpc::detail::createEffect (new PhasePlugin(), host);
+        if (effect != nullptr)
+            effect->dispatcher = &dispatchHost;
+        return effect;
+    }
+
 private:
+    // MPC's Sounds browser sends effSetProgram right after effSetChunk when loading an .xpl preset.
+    // Guard against that immediate re-pick so the loaded .xpl state is not stomped by a factory program.
+    void noteChunkLoaded()
+    {
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        lastChunkLoadMs_.store (nowMs, std::memory_order_release);
+    }
+
+    bool shouldIgnorePostChunkSetProgram() const
+    {
+        const int64_t t = lastChunkLoadMs_.load (std::memory_order_acquire);
+        if (t <= 0) return false;
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        return (nowMs - t) < 500;
+    }
+
+    static VstIntPtr dispatchHost (AEffect* effect, VstInt32 opcode, VstInt32 index,
+                                   VstIntPtr value, void* ptr, float opt)
+    {
+        auto* plugin = static_cast<PhasePlugin*> (mpc::detail::self (effect));
+        if (plugin != nullptr)
+        {
+            if (opcode == effSetChunk && ptr != nullptr)
+            {
+                const VstIntPtr ok = mpc::detail::dispatcher (effect, opcode, index, value, ptr, opt);
+                if (ok != 0) plugin->noteChunkLoaded();
+                return ok;
+            }
+            if (opcode == effSetProgram && plugin->shouldIgnorePostChunkSetProgram())
+                return 0;
+        }
+        return mpc::detail::dispatcher (effect, opcode, index, value, ptr, opt);
+    }
     void handleMidi (const mpc::MidiEvent& ev, const SynthParams& p)
     {
         if (ev.isNoteOn())
@@ -382,6 +430,33 @@ private:
         }
     }
 
+    void registerExpansionPresets()
+    {
+        std::vector<BankParamSpec> specs;
+        specs.reserve ((size_t) numParams());
+        for (int i = 0; i < numParams(); ++i)
+        {
+            const auto& p = param (i);
+            specs.push_back ({ p.id, p.min, p.max, p.def, p.automatable });
+        }
+
+        PhaseBankLoader loader (std::move (specs));
+        loader.scanStandardLocations (mpc::detail::computePluginFolder());
+
+        for (const auto& bank : loader.banks())
+        {
+            std::vector<const ExpansionPreset*> sorted;
+            sorted.reserve (bank.presets.size());
+            for (const auto& bp : bank.presets) sorted.push_back (&bp);
+            std::stable_sort (sorted.begin(), sorted.end(),
+                              [] (const ExpansionPreset* a, const ExpansionPreset* b) {
+                                  return a->category < b->category;
+                              });
+            for (const ExpansionPreset* bp : sorted)
+                addProgram (PhaseBankLoader::formatProgramLabel (*bp).c_str(), bp->values);
+        }
+    }
+
     void storeParamQuiet (int idx, float plain)
     {
         if (idx < 0 || idx >= numParams()) return;
@@ -449,11 +524,21 @@ private:
     std::atomic<int>  meterLAtomic_ { 0 };
     std::atomic<int>  meterRAtomic_ { 0 };
     std::atomic<int>  activeVoicesAtomic_ { 0 };
+    std::atomic<int64_t> lastChunkLoadMs_ { 0 };
     std::array<std::atomic<bool>, P_COUNT> uiDirty_ {};
     std::thread worker_;
 };
 
 } // namespace phase
 
-using MpcPhasePlugin = phase::PhasePlugin;
-MPC_PLUGIN_ENTRY (MpcPhasePlugin)
+extern "C" MPC_EXPORT AEffect* VSTPluginMain (audioMasterCallback host)
+{
+    return phase::PhasePlugin::createVstEffect (host);
+}
+
+#if defined(__APPLE__)
+extern "C" MPC_EXPORT AEffect* main_macho (audioMasterCallback host)
+{
+    return VSTPluginMain (host);
+}
+#endif
