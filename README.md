@@ -48,6 +48,7 @@ Use the legacy Plugin Manager or desktop installer instructions, or follow `INST
 1. Copy `.json` expansion bank files into `MPC Documents/Phase Banks/` at the root of the same drive that holds `VST2 Plugins` (this folder survives plugin updates). Phase also scans `<plugin folder>/Content/banks/` and `<plugin folder>/banks/`.
 2. Expansion presets are appended after the 32 factory presets, grouped by category as `Cat: Name`.
 3. **When to reload:** Banks are scanned once when a Phase instance is created (never on the audio thread). After copying or editing `.json` files in `Phase Banks/`, reload the plugin (open a fresh Phase track or reload the project) for new or updated presets to appear.
+4. **Known issue:** The MPC Sounds browser can show stale or missing preset names and may load the factory preset in that slot. Load expansion presets from Phase's own preset list instead.
 
 ## Compatibility
 

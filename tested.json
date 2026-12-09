@@ -19,5 +19,12 @@
     "device": "MPC One",
     "firmware": "3.10.1",
     "date": "2026-12-01"
+  },
+  {
+    "id": "phase",
+    "version": "1.0.3",
+    "device": "MPC One",
+    "firmware": "3.10.1",
+    "date": "2026-12-09"
   }
 ]
