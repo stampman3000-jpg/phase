@@ -10,9 +10,10 @@
 - `dsp/CrispyZebra.h` — Modified CrispyZebra phase-distortion core (interpolated unipolar cosine LUT, convex DCW curve, exponential resonant windows, pitched LFSR phase-noise, zero-click voice stealing, oldest-held overlapping Note-Off, per-voice aged drift, 11.8 kHz silk LPF).
 - `dsp/PhaseEngine.h` — Host-independent stereo wrapper adding dual-tap sine-LFO stereo BBD chorus, tempo-synced diffused stereo Space FX (true pre-delay send), and C1/C2-smooth output peak protector.
 - `bridge/PhasePresets.h` — 32 curated factory presets (Glassy Sines & Ambient Pads, 80s/90s Saws/Brass/Strings, Fat PD Basses, CZ Keys/Bells, FX & Init).
-- `plugins/phase/plugin.json` & `plugins/phase/src/PhasePlugin.cpp` — Official Akai MPC Plugin Builder SDK VST2 entrypoint (32 automatable params + 4 UI telemetry handles, 100% 4x4 Q-Link mapped across 2 tabs).
+- `bridge/PhaseBankLoader.h` — Self-contained POSIX `dirent`/`stat` JSON expansion bank loader (GLIBC-2.27 safe, zero external deps, never called on the audio thread) scanning `<plugin folder>/Content/banks/`, `<plugin folder>/banks/`, and `<drive>/MPC Documents/Phase Banks/`.
+- `plugins/phase/plugin.json` & `plugins/phase/src/PhasePlugin.cpp` — Official Akai MPC Plugin Builder SDK VST2 entrypoint (32 automatable params + 4 UI telemetry handles, 100% 4x4 Q-Link mapped across 2 tabs, 500 ms post-`effSetChunk` `effSetProgram` guard).
 - `tools/gen_ui_assets.py`, `tools/gen_skins.py`, `tools/render_preview.py` — Procedural 1280x628 faceplate, 4x-supersampled dials/sliders/LCD strips, `TUI.json` / `Q-Links.json`, and `screenshots/phase.png`.
-- `tests/test_phase.cpp` & `tests/bench_phase.cpp` — 10-check DSP validation suite and desktop CPU benchmark.
+- `tests/test_phase.cpp`, `tests/test_banks.cpp`, `tests/test_plugin_compat.cpp`, `tests/fixtures/test_bank.json`, `tests/bench_phase.cpp` — 10-check DSP validation suite, expansion bank loader tests, v1.0.2 chunk/UID/param/preset compatibility + 500 ms guard tests, and desktop CPU benchmark.
 
 ## Build & Test Commands
 Requires:

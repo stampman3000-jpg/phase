@@ -95,7 +95,7 @@ public:
         info.name         = "Phase";
         info.vendor       = "Stampman3000";
         info.uniqueId     = MPC_FOURCC ('P', 'H', 'S', 'E');
-        info.version      = 1002;
+        info.version      = 1003;
         info.isInstrument = true;
         info.numInputs    = 0;
         info.numOutputs   = 2;

@@ -23,10 +23,10 @@ Inspired by 1980s Casio CZ phase-distortion synths, Phase morphs a clean interpo
 
 ## Installation
 
-Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1.0.2** zip for your MPC. [Open MPC catalogue](https://open-mpc.github.io/p/phase.html) · [Plugin Manager setup](https://open-mpc.github.io/install.html) · [Phase 1.0.2](https://github.com/stampman3000-jpg/phase/releases/tag/v1.0.2)
+Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1.0.3** zip for your MPC. [Open MPC catalogue](https://open-mpc.github.io/p/phase.html) · [Plugin Manager setup](https://open-mpc.github.io/install.html) · [Phase 1.0.3](https://github.com/stampman3000-jpg/phase/releases/tag/v1.0.3)
 
-- **Gen1 (32-bit ARMv7)** uses `Phase-1.0.2-mpc-armv7.zip`.
-- **Gen2 (64-bit AArch64)** uses `Phase-1.0.2-mpc-aarch64.zip`.
+- **Gen1 (32-bit ARMv7)** uses `Phase-1.0.3-mpc-armv7.zip`.
+- **Gen2 (64-bit AArch64)** uses `Phase-1.0.3-mpc-aarch64.zip`.
 
 ### MPC OS 3.10.1+ (Official External VST Plugins)
 1. Turn on **Enable Enhancements** and **External Plugin Support** under **Preferences → Enhancements**.
@@ -36,6 +36,18 @@ Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1
 ### MPC OS 3.9.1
 
 Use the legacy Plugin Manager or desktop installer instructions, or follow `INSTALL.md` in the release archive. [Open MPC guide for MPC OS 3.9.1 and earlier](https://open-mpc.github.io/install.html#mpc-os-391-or-earlier)
+
+## What's new in 1.0.3
+
+- **Expansion preset banks:** Drop `.json` bank packs into `MPC Documents/Phase Banks/` on your MPC drive (or `Content/banks/` inside the plugin folder) and they appear after the 32 factory presets grouped by category (`Cat: Name`).
+- **Post-chunk program guard:** Ignores the immediate `effSetProgram` sent by MPC's Sounds browser for 500 ms after `effSetChunk`, so saved user and expansion presets are not stomped on load.
+- **Bit-exact ARM32 CPU optimizations:** Eliminated 64-bit software divides in portamento, hoisted per-block/per-voice invariants and active-voice compaction, added block-level single-wave oscillator rendering (`Oscillator::renderBlockFast`), cached `paramsDirty_` snapshots and selective `syncParams`, and added exact idle fast-paths — cutting ARMv7 instruction counts by 94.6% idle, 26.9% single-voice, 30.9% 8-voice with restrike, and 26.4% worst-block random parameters while staying 100% bit-identical on ARM32 and ARM64.
+
+## Expansion packs
+
+1. Copy `.json` expansion bank files into `MPC Documents/Phase Banks/` at the root of the same drive that holds `VST2 Plugins` (this folder survives plugin updates). Phase also scans `<plugin folder>/Content/banks/` and `<plugin folder>/banks/`.
+2. Expansion presets are appended after the 32 factory presets, grouped by category as `Cat: Name`.
+3. **When to reload:** Banks are scanned once when a Phase instance is created (never on the audio thread). After copying or editing `.json` files in `Phase Banks/`, reload the plugin (open a fresh Phase track or reload the project) for new or updated presets to appear.
 
 ## Compatibility
 
@@ -96,7 +108,7 @@ On the MPC One, the Q-Link button cycles four columns. In Program Mode, the four
 3. **DCA Envelope** — Attack, Decay, Sustain, Release
 4. **Mix** — Chorus, L2 Mix, L2 Env Ofs, Volume
 
-Screen Mode follows the active tab. Version 1.0.2 preserves parameter indices and the sound of existing presets and projects.
+Screen Mode follows the active tab. Version 1.0.3 preserves UID (`PHSE`), all 36 parameter indices/IDs/order, all 32 factory presets, and 1.0.2 saved chunks bit-identically.
 
 ## Build & Verify
 
@@ -115,8 +127,8 @@ MPC_SDK=/path/to/mpc-plugin-builder-sdk bash tools/run_tests.sh
 ```
 
 Release archives:
-- `dist/Phase-1.0.2-mpc-armv7.zip`
-- `dist/Phase-1.0.2-mpc-aarch64.zip`
+- `dist/Phase-1.0.3-mpc-armv7.zip`
+- `dist/Phase-1.0.3-mpc-aarch64.zip`
 
 ## Desktop CPU Reference (44.1 kHz, 128-frame = 2902.5 µs)
 *(Tested live on Gen1 MPC One ARMv7; formal on-device `bench.sh` numbers pending capture.)*
