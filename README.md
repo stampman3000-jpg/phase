@@ -37,9 +37,21 @@ Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1
 
 Use the legacy Plugin Manager or desktop installer instructions, or follow `INSTALL.md` in the release archive. [Open MPC guide for MPC OS 3.9.1 and earlier](https://open-mpc.github.io/install.html#mpc-os-391-or-earlier)
 
+## Mac desktop (advanced)
+
+Use MPC Desktop 3.10.2 or later. Use the plugin folder under `portable/` in either Phase 1.1.0 catalogue ZIP. Copy the plugin folder into `MPC 3/VST2 Plugins` inside your Documents folder. The Apple silicon binaries have linker-generated ad-hoc signatures. The Intel binaries are unsigned. These builds have no Developer ID or notarization.
+
+If macOS blocks the downloaded plugin, remove quarantine in Terminal for plugins you trust:
+
+```sh
+xattr -dr com.apple.quarantine "<your Documents folder>/MPC 3/VST2 Plugins/Stampman3000 - VST - Phase"
+```
+
+Then choose **Tools > Rescan 'External' Plugins** or restart MPC Desktop.
+
 ## Phase 1.1.0 development build
 
-Phase now builds with Plugin Builder SDK 1.2 for standalone Gen1 and Gen2 MPCs and for Apple silicon and Intel Macs. The complete development folder shares the presets and skins across all four libraries. The Mac bundles are unsigned build outputs. The installation links above still point to the published 1.0.3 release.
+Phase now builds with Plugin Builder SDK 1.2 for standalone Gen1 and Gen2 MPCs and for Apple silicon and Intel Macs. The complete development folder shares the presets and skins across all four libraries. The installation links above still point to the published 1.0.3 release.
 
 The touchscreen keeps both pages and the column-grouped Q-Links. Larger captions, live values and wider envelope faders make the faceplate easier to read and use. The Mac build adds a two-tab plug-in window and a compact Program Edit panel. The Sounds tile and round Track Edit icon use Phase's purple-and-green artwork.
 
@@ -50,11 +62,13 @@ The Factory bank contains 32 portable `.xpl` files in the original order, starti
 Convert a legacy JSON pack, individual preset, or bank root offline after a native build. Copy the original JSON to a safe location before merging any converted files.
 
 ```bash
-MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2 \
-  python3 tools/convert_banks.py /path/to/legacy-bank.json --out dist/my-phase-bank
+export MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2
+python3 tools/convert_banks.py "/path/to/MPC Documents/Phase Banks" --out dist/phase-banks
+python3 tools/convert_banks.py "/path/to/MPC Documents/Phase Banks/My Pack" --out dist/my-phase-pack
+python3 tools/convert_banks.py "/path/to/My Pack.json" --out dist/my-phase-file
 ```
 
-The export keeps the legacy defaults, category and selection rules. It uses the pack name as an XPL group and the category as its folder. Conversion begins at `100` for a typical pack. Pass multiple inputs in one invocation or use `--start` to assign distinct numbers when merging separate exports. Use a new output directory for each conversion. Copy the converted files into the plugin's `Presets/` folder to browse them alongside Factory on standalone, or use the MPC desktop preset bank locations. Keep the original JSON and any private exports outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets) · [Desktop expansion bank locations](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/formats/ui-assets/docs/images.md#banks)
+The export keeps the legacy defaults, category and selection rules. A root named `Phase Banks` or `banks` is detected automatically. Use `--banks-root` for a custom root. The export uses each folder or JSON filename as the pack name and keeps any category. Conversion begins at `100` for a typical pack. Pass multiple inputs in one invocation or use `--start` to assign distinct numbers when merging separate exports. Use a new output directory for each conversion. Copy the converted files into the plugin's `Presets/` folder to browse them alongside Factory on standalone, or use the MPC desktop preset bank locations. Keep the original JSON and any private exports outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets) · [Desktop expansion bank locations](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/formats/ui-assets/docs/images.md#banks)
 
 Projects that saved a VST state chunk can restore that sound. Projects that saved only an old program index cannot recall the removed VST program bank. In 1.0.3 the MPC Sounds browser could show stale names or load the wrong factory slot. The new XPL files carry the sound's state directly. Sounds browser behaviour with the new bank still needs testing in MPC.
 

@@ -33,7 +33,7 @@ The build generates art, builds native first, then builds both ARM binaries and 
 - **AArch64 (`file64: VST/phase-arm64.so`):** Zig `-target aarch64-linux-gnu.2.31 -mcpu=cortex_a55` (GCC equivalent: `-march=armv8-a`)
 
 ## Release & Repo Rules
-- For catalogue builds, set `OPEN_MPC` when running `tools/build_all.sh`. The script creates separate Open MPC installer zips and validates them with `catalog_check.py --catalog`.
+- For catalogue builds, set `OPEN_MPC` when running `tools/build_all.sh`. The script creates separate Open MPC installer zips with both Mac bundles and validates them with `catalog_check.py --catalog`.
 - The two pack types must contain the 32 Factory XPLs, `version.xml`, the 270 × 110 Sounds tile and the 64 × 64 Track Edit icon. Commit changes to their generator. Keep tile-only work out of releases and catalogue PRs.
 - Build folder-only deploy zips from the SDK output, with the plugin folder at the root. Use `file32` only for Gen1 and `file64` only for Gen2. Keep `plugin.json` on numeric `X.Y.Z` with UID `PHSE`. Keep `.sh` files and `.DS_Store` out of these zips.
 - Commit as `Stampman3000 <stampman3000@gmail.com>`.

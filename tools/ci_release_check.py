@@ -12,6 +12,8 @@ import sys
 import tempfile
 import zipfile
 
+from catalog_desktop import MAC_KEYS, desktop_files, include_desktop
+
 TARGETS = (("Gen1", "armv7", "file32"), ("Gen2", "aarch64", "file64"))
 LIBRARY_KEYS = {"file", "file32", "file64", "macOS-arm64", "macOS-intel64", "windows-arm64", "windows-intel64"}
 IMAGES = {f"Plugin Skins/browser_images/{name}.png" for name in ("soundsmode", "trackedit")}
@@ -34,8 +36,9 @@ def check_payload(path, prefix, key, plugin, expected, direct):
         uids = {plugin["uid"]} if direct else {plugin["uid"], "0x" + plugin["uid"].encode("ascii").hex()}
         if manifest["uid"] not in uids:
             raise ValueError(f"{path.name}: plugin UID differs from the build")
-        if {field: manifest[field] for field in LIBRARY_KEYS & manifest.keys()} != {key: plugin[key]}:
-            raise ValueError(f"{path.name}: descriptor must name only the {key} library")
+        keys = (key,) if direct else (key, *MAC_KEYS)
+        if {field: manifest[field] for field in LIBRARY_KEYS & manifest.keys()} != {field: plugin[field] for field in keys}:
+            raise ValueError(f"{path.name}: unexpected libraries in plugin.json")
         if archive.testzip() is not None:
             raise ValueError(f"{path.name}: corrupt ZIP member")
 
@@ -76,6 +79,7 @@ def package_and_check(project, repo, license_id, version, open_mpc):
         if any((folder / member).is_symlink() for member in (path, *path.parents)):
             raise ValueError(f"symlink in SDK output: {rel}")
 
+    desktop = set(desktop_files(folder, plugin)) if open_mpc else set()
     dist = Path("dist")
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dist) as directory:
@@ -108,9 +112,10 @@ def package_and_check(project, repo, license_id, version, open_mpc):
             check_payload(path, prefix, key, plugin, expected, direct=True)
             if open_mpc:
                 catalog = archives / f"{name}-{version}-mpc-{arch}.zip"
+                include_desktop(catalog, folder, plugin)
                 subprocess.run([sys.executable, open_mpc / "catalog_check.py", catalog, "--catalog",
                                 "--expect-id", slug, "--expect-repo", repo, "--require-portable"], check=True)
-                check_payload(catalog, f"{name}-{version}/portable/{prefix}", key, plugin, expected, direct=False)
+                check_payload(catalog, f"{name}-{version}/portable/{prefix}", key, plugin, expected | desktop, direct=False)
 
         for archive in sorted(archives.glob("*.zip")):
             archive.replace(dist / archive.name)

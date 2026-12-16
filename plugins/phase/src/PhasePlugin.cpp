@@ -131,8 +131,10 @@ public:
         {
             static const char* kLines[4] = { "L1", "L2", "1+2", "1-2" };
             const int lm = clampi (getInt (P_LINE_MODE), 0, 3);
+            static constexpr int kVoiceLimits[] = { 8, 4, 1 };
+            const int vm = clampi (getInt (P_VOICE_MODE), 0, 2);
             const int av = activeVoicesAtomic_.load (std::memory_order_relaxed);
-            std::snprintf (buf, sizeof (buf), "Phase | %s | V:%d", kLines[lm], av);
+            std::snprintf (buf, sizeof (buf), "%s | V:%d/%d", kLines[lm], av, kVoiceLimits[vm]);
             out = buf;
             return true;
         }
@@ -169,7 +171,7 @@ public:
         if (index == P_L2_ENV_OFS)
         {
             const int v = (int) std::lround (plainValue);
-            std::snprintf (buf, sizeof (buf), "%+d", v);
+            std::snprintf (buf, sizeof (buf), "%+d%%", v);
             out = buf;
             return true;
         }

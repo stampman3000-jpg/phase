@@ -194,6 +194,13 @@ void verify (const char* library, const fs::path& chunks, const char* legacy)
              "expected only the SDK's Default program slot");
     const auto startup = candidate.save();
     require (startup == readChunk (chunks / "0.chunk"), "startup differs from the first factory XPL");
+    char display[64] = {};
+    candidate.dispatch (effGetParamDisplay, 0, display, 23);
+    require (std::string (display) == "+8%", "L2 Env Offset lost its percent sign");
+    candidate.effect->setParameter (candidate.effect, 1, 0.0f);  // L1
+    candidate.effect->setParameter (candidate.effect, 28, 1.0f); // Mono
+    candidate.dispatch (effGetParamDisplay, 0, display, 34);
+    require (std::string (display) == "L1 | V:0/1", "status must show line mode and voice usage");
 
     for (int i = 0; i < factoryCount; ++i)
     {

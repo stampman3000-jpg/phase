@@ -45,10 +45,9 @@ int main (int argc, char** argv)
     phase::PhaseBankLoader loader (std::move (specs));
     for (int i = 1; i < argc; ++i)
     {
-        if (std::filesystem::is_directory (argv[i]))
-            loader.scanBanksDir (argv[i]);
-        else
-            loader.scanBankFile (argv[i]);
+        const std::filesystem::path path (argv[i]);
+        loader.scanPack (path.string(), std::filesystem::is_directory (path)
+                                       ? path.filename().string() : path.stem().string());
     }
 
     std::cout << std::setprecision (std::numeric_limits<float>::max_digits10) << '[';

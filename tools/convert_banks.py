@@ -67,12 +67,13 @@ def export_banks(sources, output, first_number, sdk):
 
         entries = []
         for number, sound in enumerate(sounds, first_number):
-            entries.append({
-                "number": number,
-                "group": clean_name(sound["group"], "User"),
-                "folder": clean_name(sound["folder"], "User"),
-                "name": clean_name(sound["name"], "Preset"),
-            })
+            pack = clean_name(sound["group"], "Pack")
+            category = clean_name(sound["folder"], "") if sound["folder"] != "User" else ""
+            entry = {"number": number, "folder": category or pack,
+                     "name": clean_name(sound["name"], "Preset")}
+            if category:
+                entry["group"] = pack
+            entries.append(entry)
         # Reuse the SDK's filename rules and duplicate checks. Pass the legacy
         # raw values straight to its host below so fractional discrete inputs
         # retain the old normalized values as well as the same audible values.
@@ -108,6 +109,8 @@ def export_banks(sources, output, first_number, sdk):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="+", type=Path, help="JSON packs, single presets or legacy bank roots")
+    parser.add_argument("--banks-root", action="store_true",
+                        help="treat every supplied directory as a collection of packs")
     parser.add_argument("--out", required=True, type=Path, help="new directory for the converted XPL files")
     parser.add_argument("--start", type=int, help="first preset number (default 100, or wider for a large bank)")
     args = parser.parse_args()
@@ -122,9 +125,17 @@ def main():
     sys.path.insert(0, str(Path(sdk_root) / "tools"))
     import presets as sdk
 
-    sources = list(dict.fromkeys(path.resolve() for path in args.sources))
+    packs = []
     try:
-        count = export_banks(sources, args.out, args.start, sdk)
+        for path in args.sources:
+            path = path.resolve()
+            if path.is_dir() and (args.banks_root or path.name.casefold() in {"phase banks", "banks"}):
+                packs.extend(child for child in sorted(path.iterdir())
+                             if not child.name.startswith(".") and not child.is_symlink()
+                             and (child.is_dir() or child.suffix.lower() == ".json"))
+            else:
+                packs.append(path)
+        count = export_banks(list(dict.fromkeys(packs)), args.out, args.start, sdk)
     except (ValueError, OSError, subprocess.SubprocessError, sdk.PresetError) as error:
         parser.exit(1, f"Phase bank conversion failed: {error}\n")
     print(f"Exported {count} Phase presets to {args.out}")

@@ -56,7 +56,7 @@ def check_converter(work, manifest):
     write_json(input_root / "Folder-Pack/Keys/Subfolder/Solo_Bell.json", {
         "params": {"space_send": 33, "space_decay": 50},
     })
-    # Legacy single presets ignore a top-level base, and loose files form User.
+    # Legacy single presets ignore a top-level base.
     write_json(input_root / "Solo_Saw.JSON", {
         "base": {"volume": 1},
         "params": {"space_decay": 62, "mod_mode": True},
@@ -66,13 +66,13 @@ def check_converter(work, manifest):
     converter = [sys.executable, ROOT / "tools/convert_banks.py"]
     subprocess.run([*converter, input_root, "--out", output], check=True)
     expected = [
-        ("100-Fixture Bank-Keys-Fixture Sine.xpl", {"volume": 80, "l1_wave1": 3, "space_send": 25}),
-        ("101-Fixture Bank-Misc-Fixture Pluck.xpl", {"dcw_timbre": 100, "l2_fine": -60, "meter_l": 0}),
-        ("102-Pick Pack-Misc-Bright Lead.xpl", {"volume": 73.25, "l1_wave1": 3, "l2_mix": 0, "l2_fine": -4,
+        ("100-00 fixture-Keys-Fixture Sine.xpl", {"volume": 80, "l1_wave1": 3, "space_send": 25}),
+        ("101-00 fixture-Misc-Fixture Pluck.xpl", {"dcw_timbre": 100, "l2_fine": -60, "meter_l": 0}),
+        ("102-10 picked-Misc-Bright Lead.xpl", {"volume": 73.25, "l1_wave1": 3, "l2_mix": 0, "l2_fine": -4,
                                                "dcw_att": 44, "meter_r": 0}),
-        ("103-Selected-Keys-Kept Bell.xpl", {"volume": 84, "dcw_env": 60}),
+        ("103-20 choices-Keys-Kept Bell.xpl", {"volume": 84, "dcw_env": 60}),
         ("104-Folder Pack-Keys-Solo Bell.xpl", {"volume": 84, "space_send": 33}),
-        ("105-User-User-Solo Saw.xpl", {"volume": 84, "space_decay": 62, "mod_mode": 1}),
+        ("105-Solo Saw-Solo Saw.xpl", {"volume": 84, "space_decay": 62, "mod_mode": 1}),
     ]
     files = sorted(output.glob("*.xpl"))
     assert [path.name for path in files] == [name for name, _ in expected]
@@ -85,8 +85,17 @@ def check_converter(work, manifest):
     single = work / "Single"
     subprocess.run([*converter, input_root / "Solo_Saw.JSON", "--out", single, "--start", "200"], check=True)
     export, = single.glob("*.xpl")
-    assert export.name == "200-User-User-Solo Saw.xpl"
+    assert export.name == "200-Solo Saw-Solo Saw.xpl"
     assert chunk(export, manifest) == chunk(files[-1], manifest)
+    for source, expected_name, root_export in (
+        (input_root / "Folder-Pack", "100-Folder Pack-Keys-Solo Bell.xpl", files[4]),
+        (input_root / "10_picked.json", "100-10 picked-Misc-Bright Lead.xpl", files[2]),
+    ):
+        pack_export = work / f"Export {source.stem}"
+        subprocess.run([*converter, source, "--out", pack_export], check=True)
+        preset, = pack_export.glob("*.xpl")
+        assert preset.name == expected_name
+        assert chunk(preset, manifest) == chunk(root_export, manifest)
     preserved = export.read_bytes()
     repeat = subprocess.run([*converter, input_root, "--out", single], capture_output=True, text=True)
     assert repeat.returncode and "choose a new export directory" in repeat.stderr
@@ -99,7 +108,7 @@ def check_converter(work, manifest):
     duplicate_output = work / "Duplicate"
     result = subprocess.run([*converter, duplicates, "--out", duplicate_output], capture_output=True, text=True)
     assert result.returncode and "same as preset" in result.stderr and not duplicate_output.exists()
-    print("PASS  six converted presets, explicit single-preset export, duplicate and overwrite checks", flush=True)
+    print("PASS  banks root, single folder, single pack file, single preset, and duplicate and overwrite checks", flush=True)
     return plugin_folder, files
 
 
