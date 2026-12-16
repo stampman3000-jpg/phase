@@ -1,204 +1,264 @@
-// Phase — Plugin compatibility, 1.0.2 chunk load, and 500 ms post-chunk guard tests.
+// Phase — VST state and factory bank compatibility.
 // Copyright (C) 2026 Stampman3000 — GNU General Public License v3.0 or later.
 
-#include "../plugins/phase/src/PhasePlugin.cpp"
+#include "mpc_vst2_abi.h"
 
 #include <chrono>
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace {
 
-void require (bool ok, const char* msg)
+namespace fs = std::filesystem;
+using Chunk = std::vector<char>;
+constexpr auto uid = 0x50485345; // PHSE
+constexpr int factoryCount = 32;
+
+void require (bool ok, const std::string& message)
 {
     if (ok) return;
-    std::fprintf (stderr, "FAIL: %s\n", msg);
+    std::cerr << "FAIL: " << message << '\n';
     std::exit (1);
 }
 
-VstIntPtr hostCallback (AEffect*, VstInt32 opcode, VstInt32, VstIntPtr, void*, float)
+VstIntPtr host (AEffect*, VstInt32 op, VstInt32, VstIntPtr, void*, float)
 {
-    if (opcode == audioMasterVersion) return kVstVersion;
-    return 0;
+    return op == audioMasterVersion ? kVstVersion : 0;
 }
 
 struct Session
 {
-    AEffect* fx = nullptr;
+    void* library;
+    AEffect* effect;
 
-    Session()
+    explicit Session (const char* path)
     {
-        fx = VSTPluginMain (hostCallback);
-        require (fx != nullptr, "VSTPluginMain returned null");
-        dispatch (effOpen, 0, 0);
-        dispatch (effSetSampleRate, 0, 0, nullptr, 44100.0f);
-        dispatch (effSetBlockSize, 0, 128);
-        dispatch (effMainsChanged, 0, 1);
+        library = dlopen (path, RTLD_NOW | RTLD_LOCAL);
+        if (! library)
+            require (false, dlerror());
+        auto entry = reinterpret_cast<AEffect* (*)(audioMasterCallback)> (dlsym (library, "VSTPluginMain"));
+        require (entry != nullptr, "missing VSTPluginMain");
+        effect = entry (host);
+        require (effect != nullptr, "VSTPluginMain returned null");
+        dispatch (effOpen);
+        // MPC restores projects before prepare. Keeping the worker idle also
+        // makes comparison of all four saved telemetry fields deterministic.
     }
 
     ~Session()
     {
-        if (fx != nullptr)
-        {
-            dispatch (effMainsChanged, 0, 0);
-            dispatch (effClose, 0, 0);
-        }
+        dispatch (effClose);
+        dlclose (library);
     }
 
-    VstIntPtr dispatch (VstInt32 opcode, VstInt32 index = 0, VstIntPtr value = 0, void* ptr = nullptr, float opt = 0.0f)
+    VstIntPtr dispatch (VstInt32 op, VstIntPtr value = 0, void* ptr = nullptr, VstInt32 index = 0, float opt = 0.0f)
     {
-        return fx->dispatcher (fx, opcode, index, value, ptr, opt);
+        return effect->dispatcher (effect, op, index, value, ptr, opt);
+    }
+
+    Chunk save()
+    {
+        void* data = nullptr;
+        const auto size = dispatch (effGetChunk, 0, &data);
+        require (data && size > 0, "could not read VST chunk");
+        const auto* bytes = static_cast<const char*> (data);
+        return {bytes, bytes + size};
+    }
+
+    void load (const Chunk& chunk)
+    {
+        require (dispatch (effSetChunk, chunk.size(), const_cast<char*> (chunk.data())) == 1,
+                 "could not restore VST chunk");
+    }
+
+    void edit()
+    {
+        effect->setParameter (effect, 0, 0.713456f);
+        effect->setParameter (effect, 5, 0.73f);
+        effect->setParameter (effect, 30, 0.42f);
+        effect->setParameter (effect, 34, 0.456f);
     }
 };
 
-// Build an exact v1.0.2 MPCP v2 chunk from parameter IDs, plain values, and normalised values.
-std::vector<uint8_t> buildV102Chunk (const std::vector<std::string>& ids,
-                                     const std::vector<float>& plain,
-                                     const std::vector<float>& norm)
+void checkIdentity (Session& s, int version)
 {
-    std::vector<uint8_t> out;
-    auto putU32 = [&out] (uint32_t v) {
-        for (int i = 0; i < 4; ++i) out.push_back ((uint8_t) (v >> (8 * i)));
-    };
-    auto putF32 = [&out] (float f) {
-        uint32_t v = 0;
-        std::memcpy (&v, &f, 4);
-        for (int i = 0; i < 4; ++i) out.push_back ((uint8_t) (v >> (8 * i)));
-    };
-    out.push_back ('M'); out.push_back ('P'); out.push_back ('C'); out.push_back ('P');
-    putU32 (2);
-    putU32 ((uint32_t) ids.size());
-    for (size_t i = 0; i < ids.size(); ++i)
+    char name[64] = {}, vendor[64] = {};
+    s.dispatch (effGetEffectName, 0, name);
+    s.dispatch (effGetVendorString, 0, vendor);
+    require (std::string (name) == "Phase" && std::string (vendor) == "Stampman3000", "identity changed");
+    require (s.effect->uniqueID == uid && s.effect->version == version, "unexpected VST UID or version");
+    require (s.effect->numInputs == 0 && s.effect->numOutputs == 2 && s.effect->numParams == 36,
+             "channel or parameter count changed");
+    for (int i = 0; i < 36; ++i)
+        require ((s.dispatch (effCanBeAutomated, 0, nullptr, i) != 0) == (i < 32), "automation flag changed");
+}
+
+void writeChunk (const fs::path& path, const Chunk& chunk)
+{
+    std::ofstream stream (path, std::ios::binary);
+    stream.write (chunk.data(), chunk.size());
+    require (bool (stream), "could not write " + path.string());
+}
+
+void capture (const char* library, const fs::path& directory)
+{
+    fs::create_directories (directory);
+    Session old (library);
+    checkIdentity (old, 1003);
+    require (old.effect->numPrograms >= factoryCount, "legacy factory programs missing");
+    writeChunk (directory / "startup.chunk", old.save());
+    std::ofstream names (directory / "programs.txt");
+    for (int i = 0; i < old.effect->numPrograms; ++i)
     {
-        out.push_back ((uint8_t) ids[i].size());
-        for (char c : ids[i]) out.push_back ((uint8_t) c);
-        putF32 (plain[i]);
-        putF32 (norm[i]);
+        char name[64] = {};
+        require (old.dispatch (effGetProgramNameIndexed, 0, name, i) != 0, "legacy program name missing");
+        names << name << '\n';
+        old.dispatch (effSetProgram, i);
+        writeChunk (directory / (std::to_string (i) + ".chunk"), old.save());
     }
-    putU32 (0); // extra state size = 0 in v1.0.2
-    return out;
+    old.dispatch (effSetProgram, 15);
+    old.edit();
+    const auto user = old.save();
+    writeChunk (directory / "user.chunk", user);
+    old.load (user);
+    old.dispatch (effSetProgram, 0);
+    require (old.save() == user, "released 500 ms guard did not protect the chunk");
+    std::this_thread::sleep_for (std::chrono::milliseconds (550));
+    old.dispatch (effSetProgram, 0);
+    require (old.save() != user, "released guard blocked the program change after 500 ms");
+    std::cout << "PASS  captured startup and " << old.effect->numPrograms
+              << " programs from 1.0.3 and confirmed the released 500 ms guard (" << user.size()
+              << " bytes per chunk)\n";
+}
+
+Chunk readChunk (const fs::path& path)
+{
+    std::ifstream stream (path, std::ios::binary);
+    require (bool (stream), "could not open " + path.string());
+    return {std::istreambuf_iterator<char> (stream), std::istreambuf_iterator<char>()};
+}
+
+std::vector<float> render (Session& session)
+{
+    constexpr int frames = 128, blocks = 192;
+    session.dispatch (effSetSampleRate, 0, nullptr, 0, 44100.0f);
+    session.dispatch (effSetBlockSize, frames);
+    session.dispatch (effMainsChanged, 1);
+    session.dispatch (effStartProcess);
+    std::vector<float> audio (2 * frames * blocks);
+    for (int block = 0; block < blocks; ++block)
+    {
+        if (block == 0 || block == 96)
+        {
+            VstMidiEvent midi[2] = {};
+            VstEvents events = {};
+            events.numEvents = 2;
+            for (int i = 0; i < 2; ++i)
+            {
+                midi[i].type = kVstMidiType;
+                midi[i].byteSize = sizeof (VstMidiEvent);
+                midi[i].deltaFrames = 11 * i;
+                midi[i].midiData[0] = static_cast<char> (block == 0 ? 0x90 : 0x80);
+                midi[i].midiData[1] = static_cast<char> (48 + 12 * i);
+                midi[i].midiData[2] = 100;
+                events.events[i] = reinterpret_cast<VstEvent*> (&midi[i]);
+            }
+            session.dispatch (effProcessEvents, 0, &events);
+        }
+        float* output[] = {audio.data() + 2 * frames * block, audio.data() + frames * (2 * block + 1)};
+        session.effect->processReplacing (session.effect, nullptr, output, frames);
+    }
+    session.dispatch (effStopProcess);
+    session.dispatch (effMainsChanged, 0);
+    for (auto sample : audio)
+        require (std::isfinite (sample), "non-finite render output");
+    return audio;
+}
+
+void verify (const char* library, const fs::path& chunks, const char* legacy)
+{
+    Session candidate (library);
+    checkIdentity (candidate, 1100);
+    char slot[64] = {};
+    candidate.dispatch (effGetProgramName, 0, slot);
+    require (candidate.effect->numPrograms == 1 && std::string (slot) == "Default",
+             "expected only the SDK's Default program slot");
+    const auto startup = candidate.save();
+    require (startup == readChunk (chunks / "0.chunk"), "startup differs from the first factory XPL");
+
+    for (int i = 0; i < factoryCount; ++i)
+    {
+        const auto chunk = readChunk (chunks / (std::to_string (i) + ".chunk"));
+        candidate.load (chunk);
+        require (candidate.save() == chunk, "factory XPL round trip changed chunk " + std::to_string (i));
+    }
+    std::cout << "PASS  startup and 32 factory XPLs round-trip (" << startup.size() << " bytes per chunk)\n";
+
+    candidate.load (startup);
+    candidate.edit();
+    const auto edited = candidate.save();
+    candidate.load (edited);
+    candidate.dispatch (effSetProgram, 0);
+    require (candidate.save() == edited, "immediate program selection changed edited state");
+    std::this_thread::sleep_for (std::chrono::milliseconds (550));
+    candidate.dispatch (effSetProgram, 0);
+    require (candidate.save() == edited, "late program selection changed edited state");
+    std::cout << "PASS  program changes immediately and after 500 ms leave restored state intact\n";
+
+    if (! legacy)
+        return;
+
+    Session released (legacy);
+    checkIdentity (released, 1003);
+    require (released.save() == startup, "startup differs from 1.0.3");
+    const int compared = released.effect->numPrograms;
+    require (compared >= factoryCount, "legacy factory programs are missing");
+    for (int i = 0; i < compared; ++i)
+    {
+        Session old (legacy);
+        const auto fixture = chunks / (std::to_string (i) + ".chunk");
+        require (fs::is_regular_file (fixture), "missing XPL chunk for legacy program " + std::to_string (i));
+        old.dispatch (effSetProgram, i);
+        const auto saved = old.save();
+        require (saved == readChunk (fixture), "XPL differs from legacy program " + std::to_string (i));
+
+        old.edit();
+        const auto user = old.save();
+        Session restored (library);
+        restored.dispatch (effSetProgram, i); // MPC project restore order.
+        restored.load (user);
+        require (restored.save() == user, "project state changed at legacy slot " + std::to_string (i));
+        restored.dispatch (effSetProgram, 0); // Older Sounds browser follow-up.
+        require (restored.save() == user, "post-chunk program selection changed state");
+        old.dispatch (effSetProgram, i);
+        restored.load (saved);
+        const auto oldAudio = render (old);
+        const auto newAudio = render (restored);
+        require (std::memcmp (oldAudio.data(), newAudio.data(), oldAudio.size() * sizeof (float)) == 0,
+                 "render samples differ from legacy program " + std::to_string (i));
+    }
+
+    std::cout << "PASS  " << compared << " legacy programs, edited project chunks and stereo float renders "
+              << "match byte for byte\n";
 }
 
 } // namespace
 
-int main()
+int main (int argc, char** argv)
 {
-    static const std::vector<std::string> kExpectedParamIds = {
-        "volume",
-        "line_mode", "l1_wave1", "l1_wave2", "mod_mode",
-        "dcw_timbre", "dcw_att", "dcw_dec", "dcw_sus",
-        "dca_att", "dca_dec", "dca_sus", "dca_rel",
-        "dcw_rel", "chorus", "dcw_env",
-        "l2_wave1", "l2_wave2", "l2_oct", "l2_semi",
-        "l2_fine", "l2_mix", "l2_dcw", "l2_env_ofs",
-        "pitch_env", "pitch_dec", "vib_rate", "vib_depth",
-        "voice_mode", "glide", "space_send", "space_decay",
-        "meter_l", "meter_r", "stat_info", "stat_wave"
-    };
-
-    // 1. UID, parameter count, parameter IDs and order
-    {
-        Session s;
-        require (s.fx->uniqueID == (VstInt32) MPC_FOURCC ('P', 'H', 'S', 'E'), "UID must stay PHSE");
-        require (s.fx->numParams == (VstInt32) kExpectedParamIds.size(), "param count must stay 36");
-
-        auto* plugin = static_cast<phase::PhasePlugin*> (mpc::detail::self (s.fx));
-        require (plugin != nullptr, "plugin pointer null");
-        for (size_t i = 0; i < kExpectedParamIds.size(); ++i)
-        {
-            const auto& pr = plugin->param ((int) i);
-            require (pr.id == kExpectedParamIds[i], "parameter ID or order changed");
-            require (pr.automatable == (i < 32), "parameter automatable flag changed");
-        }
-        std::puts ("PASS  UID (PHSE), 36 parameter IDs, order, and automatable flags unchanged");
-    }
-
-    // 2. Factory preset count (at least 32), order, names, and exact parameter values
-    {
-        Session s;
-        int factoryCount = 0;
-        const phase::PhasePreset* fp = phase::factoryPresets (factoryCount);
-        require (factoryCount == 32, "factoryPresets count must be 32");
-        require (s.fx->numPrograms >= 32, "plugin must expose at least 32 factory programs");
-
-        auto* plugin = static_cast<phase::PhasePlugin*> (mpc::detail::self (s.fx));
-        for (int i = 0; i < factoryCount; ++i)
-        {
-            char nameBuf[64] = {};
-            s.dispatch (effGetProgramNameIndexed, i, 0, nameBuf);
-            require (std::strncmp (nameBuf, fp[i].name, 23) == 0, "factory preset name or order changed");
-
-            s.dispatch (effSetProgram, 0, i);
-            require (std::fabs (plugin->get (phase::P_VOLUME) - fp[i].p.volume * 100.0f) < 1e-3f, "factory preset volume mismatch");
-            require (std::fabs (plugin->get (phase::P_DCW_TIMBRE) - fp[i].p.dcwTimbre * 100.0f) < 1e-3f, "factory preset dcwTimbre mismatch");
-            require (std::fabs (plugin->get (phase::P_L2_OCT) - (float) (fp[i].p.l2Oct + 2)) < 1e-3f, "factory preset l2Oct mismatch");
-            require (std::fabs (plugin->get (phase::P_SPACE_SEND) - fp[i].p.spaceSend * 100.0f) < 1e-3f, "factory preset spaceSend mismatch");
-        }
-        std::puts ("PASS  All 32 factory presets unchanged in order, name, and parameter values");
-    }
-
-    // 3. v1.0.2 saved chunk loads identically + 500 ms post-effSetChunk effSetProgram guard
-    {
-        Session src;
-        src.dispatch (effSetProgram, 0, 15); // Fat Rez Bass
-        auto* srcP = static_cast<phase::PhasePlugin*> (mpc::detail::self (src.fx));
-        // Tweak a couple of params as a user edit
-        src.fx->setParameter (src.fx, phase::P_DCW_TIMBRE, 0.73f);
-        src.fx->setParameter (src.fx, phase::P_CHORUS, 0.61f);
-        src.fx->setParameter (src.fx, phase::P_SPACE_SEND, 0.42f);
-
-        std::vector<float> expectedPlain (kExpectedParamIds.size(), 0.0f);
-        std::vector<float> expectedNorm (kExpectedParamIds.size(), 0.0f);
-        for (size_t i = 0; i < kExpectedParamIds.size(); ++i)
-        {
-            expectedPlain[i] = srcP->get ((int) i);
-            expectedNorm[i]  = srcP->getNormalised ((int) i);
-        }
-
-        // Synthesize an exact v1.0.2 MPCP v2 chunk
-        const std::vector<uint8_t> v102Chunk = buildV102Chunk (kExpectedParamIds, expectedPlain, expectedNorm);
-
-        // Also check effGetChunk matches byte-for-byte
-        void* chunkPtr = nullptr;
-        const VstIntPtr chunkSize = src.dispatch (effGetChunk, 0, 0, &chunkPtr);
-        require (chunkSize == (VstIntPtr) v102Chunk.size(), "effGetChunk size differs from v1.0.2 chunk");
-        require (std::memcmp (chunkPtr, v102Chunk.data(), v102Chunk.size()) == 0,
-                 "effGetChunk bytes differ from v1.0.2 chunk");
-
-        Session dst;
-        dst.dispatch (effSetProgram, 0, 0); // start on Glassy Sine
-        const VstIntPtr loaded = dst.dispatch (effSetChunk, 0, (VstIntPtr) v102Chunk.size(),
-                                               const_cast<uint8_t*> (v102Chunk.data()));
-        require (loaded == 1, "effSetChunk rejected v1.0.2 chunk");
-
-        auto* dstP = static_cast<phase::PhasePlugin*> (mpc::detail::self (dst.fx));
-        for (size_t i = 0; i < 32; ++i)
-        {
-            require (std::fabs (dstP->getNormalised ((int) i) - expectedNorm[i]) < 1e-6f,
-                     "v1.0.2 chunk parameter did not restore identically");
-        }
-
-        // Immediate effSetProgram within 500 ms must be ignored so Sounds browser doesn't stomp state
-        dst.dispatch (effSetProgram, 0, 0);
-        require (std::fabs (dstP->getNormalised (phase::P_DCW_TIMBRE) - 0.73f) < 1e-5f,
-                 "immediate effSetProgram stomped effSetChunk state");
-        require (std::fabs (dstP->getNormalised (phase::P_SPACE_SEND) - 0.42f) < 1e-5f,
-                 "immediate effSetProgram stomped space_send");
-
-        // After 500 ms, effSetProgram must work normally again
-        std::this_thread::sleep_for (std::chrono::milliseconds (550));
-        dst.dispatch (effSetProgram, 0, 0);
-        require (std::fabs (dstP->get (phase::P_DCW_TIMBRE) - 18.0f) < 1e-3f,
-                 "effSetProgram remained blocked after 500 ms guard window");
-
-        std::puts ("PASS  v1.0.2 chunk loads identically + 500 ms post-effSetChunk effSetProgram guard");
-    }
-
-    return 0;
+    if (argc == 4 && std::string (argv[1]) == "--capture")
+        capture (argv[2], argv[3]);
+    else if (argc == 3 || argc == 4)
+        verify (argv[1], argv[2], argc == 4 ? argv[3] : nullptr);
+    else
+        require (false, "usage: test_plugin_compat [--capture] LIBRARY CHUNKS [LEGACY_LIBRARY]");
 }

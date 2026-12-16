@@ -14,7 +14,7 @@ Inspired by 1980s Casio CZ phase-distortion synths, Phase morphs a clean interpo
 - **Glassy Sines to Classic Saws:** A convex Casio-style DCW response keeps the lower half of the timbre sweep in warm sine, woody electric piano, and crystalline bell territory with zero buzz (`> 100 dB` sine purity), while opening smoothly into luminous 80s brass, strings, and biting 90s detuned saws at higher settings.
 - **Liquid Resonant Sweeps:** Unipolar windowed-sync resonant waveforms sweep exponentially across 3.6 octaves with a frequency-aware anti-aliasing floor, giving punchy resonant basses, vocal pads, and isolated glassy attack tines.
 - **Vintage Movement & Space:** Includes subtle per-voice aged-hardware calibration drift, a free-running sine + slow tape-wow vibrato LFO that glides through release tails, post-ring DCA Ring Mod, pitched LFSR phase-noise mod, dual-tap stereo BBD chorus, and a tempo-synced diffused stereo **Space FX** with true pre-delay send.
-- **32 Factory Presets (`bridge/PhasePresets.h`):**
+- **32 Factory Presets** in `Presets/` (listed by sound family below).
   - **Glassy Sines & Ambient Pads:** *Glassy Sine*, *Warm Tape Sine*, *Soft Sine Lead*, *Crystal Sine Pad*, *Hollow Tape Organ*, *Ambient Phase Pad*, *Fragile Glass Pad*, *Deep Drift Drone*.
   - **80s / 90s Saws, Brass, Strings & Pads:** *80s Poly Saw*, *90s Rave Saw Stab*, *80s Synthwave Saw*, *90s Detuned Lead*, *80s Brass Ens*, *Warm PD Strings*, *Velvet 1-2 Pad*.
   - **Fat PD Basses, Acid & Arps:** *Fat Rez Bass*, *Acid Rez Squelch*, *Electro Slap Bs*, *Deep Sub Pulse*, *Hollow House Bs*, *Rubber Techno Arp*.
@@ -37,22 +37,30 @@ Find Phase in the Plugin Manager's catalogue. For a manual install, grab the **1
 
 Use the legacy Plugin Manager or desktop installer instructions, or follow `INSTALL.md` in the release archive. [Open MPC guide for MPC OS 3.9.1 and earlier](https://open-mpc.github.io/install.html#mpc-os-391-or-earlier)
 
-## What's new in 1.0.3
+## Phase 1.1.0 development build
 
-- **Expansion preset banks:** Drop `.json` bank packs into `MPC Documents/Phase Banks/` on your MPC drive (or `Content/banks/` inside the plugin folder) and they appear after the 32 factory presets grouped by category (`Cat: Name`).
-- **Post-chunk program guard:** Ignores the immediate `effSetProgram` sent by MPC's Sounds browser for 500 ms after `effSetChunk`, so saved user and expansion presets are not stomped on load.
-- **Bit-exact ARM32 CPU optimizations:** Eliminated 64-bit software divides in portamento, hoisted per-block/per-voice invariants and active-voice compaction, added block-level single-wave oscillator rendering (`Oscillator::renderBlockFast`), cached `paramsDirty_` snapshots and selective `syncParams`, and added exact idle fast-paths — cutting ARMv7 instruction counts by 94.6% idle, 26.9% single-voice, 30.9% 8-voice with restrike, and 26.4% worst-block random parameters while staying 100% bit-identical on ARM32 and ARM64.
+Phase now builds with Plugin Builder SDK 1.2 for standalone Gen1 and Gen2 MPCs and for Apple silicon and Intel Macs. The complete development folder shares the presets and skins across all four libraries. The Mac bundles are unsigned build outputs. The installation links above still point to the published 1.0.3 release.
 
-## Expansion packs
+The touchscreen keeps both pages and the column-grouped Q-Links. Larger captions, live values and wider envelope faders make the faceplate easier to read and use. The Mac build adds a two-tab plug-in window and a compact Program Edit panel. The Sounds tile and round Track Edit icon use Phase's purple-and-green artwork.
 
-1. Copy `.json` expansion bank files into `MPC Documents/Phase Banks/` at the root of the same drive that holds `VST2 Plugins` (this folder survives plugin updates). Phase also scans `<plugin folder>/Content/banks/` and `<plugin folder>/banks/`.
-2. Expansion presets are appended after the 32 factory presets, grouped by category as `Cat: Name`.
-3. **When to reload:** Banks are scanned once when a Phase instance is created (never on the audio thread). After copying or editing `.json` files in `Phase Banks/`, reload the plugin (open a fresh Phase track or reload the project) for new or updated presets to appear.
-4. **Known issue:** The MPC Sounds browser can show stale or missing preset names and may load the factory preset in that slot. Load expansion presets from Phase's own preset list instead.
+### Factory and converted banks
+
+The Factory bank contains 32 portable `.xpl` files in the original order, starting with `001-Factory-Glassy Sine.xpl`. The MPC loads the first file on instantiation. The plugin itself also starts with Glassy Sine.
+
+Convert a legacy JSON pack, individual preset, or bank root offline after a native build. Copy the original JSON to a safe location before merging any converted files.
+
+```bash
+MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2 \
+  python3 tools/convert_banks.py /path/to/legacy-bank.json --out dist/my-phase-bank
+```
+
+The export keeps the legacy defaults, category and selection rules. It uses the pack name as an XPL group and the category as its folder. Conversion begins at `100` for a typical pack. Pass multiple inputs in one invocation or use `--start` to assign distinct numbers when merging separate exports. Use a new output directory for each conversion. Copy the converted files into the plugin's `Presets/` folder to browse them alongside Factory on standalone, or use the MPC desktop preset bank locations. Keep the original JSON and any private exports outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets) · [Desktop expansion bank locations](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/formats/ui-assets/docs/images.md#banks)
+
+Projects that saved a VST state chunk can restore that sound. Projects that saved only an old program index cannot recall the removed VST program bank. In 1.0.3 the MPC Sounds browser could show stale names or load the wrong factory slot. The new XPL files carry the sound's state directly. Sounds browser behaviour with the new bank still needs testing in MPC.
 
 ## Compatibility
 
-Phase has been played on a Gen1 **MPC One running MPC OS 3.10.1**. The Gen2 build passes offline SDK and catalogue validation. Gen2 hardware testing is pending.
+Phase 1.0.3 was played on a Gen1 MPC One running MPC OS 3.10.1. Phase 1.1.0 has local SDK and host simulator results. Standalone hardware and the MPC desktop application have yet to be tested with this version.
 
 ## Controls & Parameters
 
@@ -109,30 +117,26 @@ On the MPC One, the Q-Link button cycles four columns. In Program Mode, the four
 3. **DCA Envelope** — Attack, Decay, Sustain, Release
 4. **Mix** — Chorus, L2 Mix, L2 Env Ofs, Volume
 
-Screen Mode follows the active tab. Version 1.0.3 preserves UID (`PHSE`), all 36 parameter indices/IDs/order, all 32 factory presets, and 1.0.2 saved chunks bit-identically.
+Screen Mode follows the active tab. Version 1.1.0 preserves UID `PHSE`, all 36 parameter IDs and indices, and the original factory sounds.
 
 ## Build & Verify
 
-Phase cross-compiles both **ARMv7 (32-bit)** and **AArch64 (64-bit)** binaries using the official [Akai MPC Plugin Builder SDK](https://github.com/inmusic-software/mpc-plugin-builder-sdk) (`tools/build.py` with Zig, matching OP3000 and Twenty — GCC and Docker toolchains are also supported by `build.py --toolchain gcc|docker`):
+Build with [Akai MPC Plugin Builder SDK v1.2](https://github.com/inmusic-software/mpc-plugin-builder-sdk/tree/v1.2) at `0e1866d2bb7d7527b4a1bde532aa754516bd0544`, Python 3.10 or later with Pillow, and Clang for the host tests and converter. The build uses the SDK's Zig toolchain.
 
-- **Common flags:** `-std=c++17 -O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -Wall -Wextra`
-- **ARMv7 (`VST/phase-arm32.so`):** Zig `-target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17` (GCC: `-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard`, max GLIBC 2.29)
-- **AArch64 (`VST/phase-arm64.so`):** Zig `-target aarch64-linux-gnu.2.31 -mcpu=cortex_a55` (GCC: `-march=armv8-a`, max GLIBC 2.29)
+- **Common flags** include `-std=c++17 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -Wall -Wextra`.
+- **Gen1** uses `-target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17` and `file32: VST/phase-arm32.so`.
+- **Gen2** uses `-target aarch64-linux-gnu.2.31 -mcpu=cortex_a55` and `file64: VST/phase-arm64.so`.
+- **Mac** uses the SDK's `macOS-arm64` and `macOS-intel64` desktop targets with `--mac-sign none`.
 
 ```bash
-# Build skins, ARM32/ARM64/native binaries, validate, and package both per-arch zips
-MPC_SDK=/path/to/mpc-plugin-builder-sdk OPEN_MPC=/path/to/mpc-vst-plugins bash tools/build_all.sh
-
-# Run all 10 DSP tests, desktop CPU benchmark, and official Akai host_sim
-MPC_SDK=/path/to/mpc-plugin-builder-sdk bash tools/run_tests.sh
+export MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2
+bash tools/build_all.sh
+bash tools/run_tests.sh
 ```
 
-Release archives:
-- `dist/Phase-1.0.3-mpc-armv7.zip`
-- `dist/Phase-1.0.3-mpc-aarch64.zip`
+The complete plugin is in `plugins/phase/build/Stampman3000 - VST - Phase/`. Skin previews are in `plugins/phase/build/preview/`. The standalone archives in `dist/` are `Phase-1.1.0-Gen1.zip` and `Phase-1.1.0-Gen2.zip`. Set `OPEN_MPC` to a checkout of the Open MPC catalogue to also make and verify the separate `Phase-1.1.0-mpc-armv7.zip` and `Phase-1.1.0-mpc-aarch64.zip` catalogue packages. Set `PHASE_LEGACY` to a preserved 1.0.3 native library when running tests to include the legacy program, saved state and audio comparisons.
 
-## Desktop CPU Reference (44.1 kHz, 128-frame = 2902.5 µs)
-*(Tested live on Gen1 MPC One ARMv7; formal on-device `bench.sh` numbers pending capture.)*
+## Historical desktop CPU reference for 1.0.3 (44.1 kHz, 128 frames)
 
 | Scenario | Avg (µs) | p99 (µs) | Desktop % of 128-frame |
 | :--- | ---: | ---: | ---: |

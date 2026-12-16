@@ -2,8 +2,6 @@
 // Built on CrispyZebra fixed-point C++ engine & official Akai MPC Plugin Builder SDK.
 // Copyright (C) 2026 Stampman3000 — GNU General Public License v3.0 or later.
 
-#include "../../../bridge/PhaseBankLoader.h"
-#include "../../../bridge/PhasePresets.h"
 #include "../../../dsp/PhaseEngine.h"
 #include "mpc_plugin.h"
 
@@ -12,7 +10,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -75,11 +72,8 @@ public:
     PhasePlugin() : mpc::Plugin (makeInfo()), engine_ (std::make_unique<PhaseEngine>())
     {
         registerAllParams();
-        registerFactoryPresets();
-        registerExpansionPresets();
-
         for (auto& d : uiDirty_) d.store (false, std::memory_order_relaxed);
-        setProgram (0);
+        loadStartupSound();
         worker_ = std::thread ([this] { uiWorkerLoop(); });
     }
 
@@ -95,7 +89,7 @@ public:
         info.name         = "Phase";
         info.vendor       = "Stampman3000";
         info.uniqueId     = MPC_FOURCC ('P', 'H', 'S', 'E');
-        info.version      = 1003;
+        info.version      = 1100;
         info.isInstrument = true;
         info.numInputs    = 0;
         info.numOutputs   = 2;
@@ -120,7 +114,7 @@ public:
 
     void parameterChanged (int index, float) override
     {
-        if (index < 32)
+        if (index < P_METER_L)
             paramsDirty_.store (true, std::memory_order_release);
         if (index == P_LINE_MODE || index == P_L1_WAVE1 || index == P_L1_WAVE2 ||
             index == P_MOD_MODE || index == P_VOICE_MODE || index == P_L2_WAVE1)
@@ -135,11 +129,10 @@ public:
         char buf[64];
         if (index == P_STAT_INFO)
         {
-            const char* pname = programName (currentProgram());
             static const char* kLines[4] = { "L1", "L2", "1+2", "1-2" };
             const int lm = clampi (getInt (P_LINE_MODE), 0, 3);
             const int av = activeVoicesAtomic_.load (std::memory_order_relaxed);
-            std::snprintf (buf, sizeof (buf), "%.17s | %s | V:%d", pname ? pname : "Phase", kLines[lm], av);
+            std::snprintf (buf, sizeof (buf), "Phase | %s | V:%d", kLines[lm], av);
             out = buf;
             return true;
         }
@@ -176,7 +169,7 @@ public:
         if (index == P_L2_ENV_OFS)
         {
             const int v = (int) std::lround (plainValue);
-            std::snprintf (buf, sizeof (buf), "%+d%%", v);
+            std::snprintf (buf, sizeof (buf), "%+d", v);
             out = buf;
             return true;
         }
@@ -218,52 +211,7 @@ public:
         activeVoicesAtomic_.store (engine_->activeVoices(), std::memory_order_relaxed);
     }
 
-    static AEffect* createVstEffect (audioMasterCallback host)
-    {
-        if (host != nullptr && host (nullptr, audioMasterVersion, 0, 0, nullptr, 0.0f) == 0)
-            return nullptr;
-        auto* effect = mpc::detail::createEffect (new PhasePlugin(), host);
-        if (effect != nullptr)
-            effect->dispatcher = &dispatchHost;
-        return effect;
-    }
-
 private:
-    // MPC's Sounds browser sends effSetProgram right after effSetChunk when loading an .xpl preset.
-    // Guard against that immediate re-pick so the loaded .xpl state is not stomped by a factory program.
-    void noteChunkLoaded()
-    {
-        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds> (
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        lastChunkLoadMs_.store (nowMs, std::memory_order_release);
-    }
-
-    bool shouldIgnorePostChunkSetProgram() const
-    {
-        const int64_t t = lastChunkLoadMs_.load (std::memory_order_acquire);
-        if (t <= 0) return false;
-        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds> (
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        return (nowMs - t) < 500;
-    }
-
-    static VstIntPtr dispatchHost (AEffect* effect, VstInt32 opcode, VstInt32 index,
-                                   VstIntPtr value, void* ptr, float opt)
-    {
-        auto* plugin = static_cast<PhasePlugin*> (mpc::detail::self (effect));
-        if (plugin != nullptr)
-        {
-            if (opcode == effSetChunk && ptr != nullptr)
-            {
-                const VstIntPtr ok = mpc::detail::dispatcher (effect, opcode, index, value, ptr, opt);
-                if (ok != 0) plugin->noteChunkLoaded();
-                return ok;
-            }
-            if (opcode == effSetProgram && plugin->shouldIgnorePostChunkSetProgram())
-                return 0;
-        }
-        return mpc::detail::dispatcher (effect, opcode, index, value, ptr, opt);
-    }
     void handleMidi (const mpc::MidiEvent& ev, const SynthParams& p)
     {
         if (ev.isNoteOn())
@@ -389,77 +337,38 @@ private:
         addNonAuto (intParam ("stat_wave", "Wave",    0, 999, 0));
     }
 
-    void registerFactoryPresets()
+    void loadStartupSound()
     {
-        int count = 0;
-        const PhasePreset* presets = factoryPresets (count);
-        for (int i = 0; i < count; ++i)
-        {
-            const auto& p = presets[i].p;
-            std::vector<float> vals (P_COUNT, 0.0f);
-            vals[P_VOLUME]      = p.volume * 100.0f;
-            vals[P_LINE_MODE]   = (float) p.lineMode;
-            vals[P_L1_WAVE1]    = (float) p.l1Wave1;
-            vals[P_L1_WAVE2]    = (float) p.l1Wave2;
-            vals[P_MOD_MODE]    = (float) p.modMode;
-            vals[P_DCW_TIMBRE]  = p.dcwTimbre * 100.0f;
-            vals[P_DCW_ATT]     = p.dcwAtt * 100.0f;
-            vals[P_DCW_DEC]     = p.dcwDec * 100.0f;
-            vals[P_DCW_SUS]     = p.dcwSus * 100.0f;
-            vals[P_DCA_ATT]     = p.dcaAtt * 100.0f;
-            vals[P_DCA_DEC]     = p.dcaDec * 100.0f;
-            vals[P_DCA_SUS]     = p.dcaSus * 100.0f;
-            vals[P_DCA_REL]     = p.dcaRel * 100.0f;
-            vals[P_DCW_REL]     = p.dcwRel * 100.0f;
-            vals[P_CHORUS]      = p.chorus * 100.0f;
-            vals[P_DCW_ENV]     = p.dcwEnv * 100.0f;
+        // Glassy Sine (Factory 001), also used by hosts that do not load XPLs.
+        // Keep the declared parameter defaults for automation and legacy banks.
+        set (P_VOLUME, 88.0f);
+        set (P_L1_WAVE1, 4.0f);
+        set (P_L1_WAVE2, 0.0f);
+        set (P_DCW_TIMBRE, 18.0f);
+        set (P_DCW_ATT, 5.0f);
+        set (P_DCW_DEC, 46.0f);
+        set (P_DCW_SUS, 16.0f);
+        set (P_DCW_REL, 38.0f);
+        set (P_DCA_ATT, 11.0f);
+        set (P_DCA_DEC, 62.0f);
+        set (P_DCA_REL, 40.0f);
+        set (P_CHORUS, 34.0f);
+        set (P_DCW_ENV, 34.0f);
 
-            vals[P_L2_WAVE1]    = (float) p.l2Wave1;
-            vals[P_L2_WAVE2]    = (float) p.l2Wave2;
-            vals[P_L2_OCT]      = (float) (p.l2Oct + 2);
-            vals[P_L2_SEMI]     = (float) p.l2Semi;
-            vals[P_L2_FINE]     = (float) p.l2Fine;
-            vals[P_L2_MIX]      = p.l2Mix * 100.0f;
-            vals[P_L2_DCW]      = p.l2Dcw * 100.0f;
-            vals[P_L2_ENV_OFS]  = p.l2EnvOfs * 100.0f;
-            vals[P_PITCH_ENV]   = p.pitchEnv * 100.0f;
-            vals[P_PITCH_DEC]   = p.pitchDec * 100.0f;
-            vals[P_VIB_RATE]    = p.vibRate * 100.0f;
-            vals[P_VIB_DEPTH]   = p.vibDepth * 100.0f;
-            vals[P_VOICE_MODE]  = (float) p.voiceMode;
-            vals[P_GLIDE]       = p.glide * 100.0f;
-            vals[P_SPACE_SEND]  = p.spaceSend * 100.0f;
-            vals[P_SPACE_DECAY] = p.spaceDecay * 100.0f;
+        set (P_L2_WAVE1, 3.0f);
+        set (P_L2_WAVE2, 0.0f);
+        set (P_L2_FINE, 7.0f);
+        set (P_L2_MIX, 32.0f);
+        set (P_L2_DCW, 24.0f);
+        set (P_L2_ENV_OFS, 8.0f);
+        set (P_PITCH_ENV, 0.0f);
+        set (P_PITCH_DEC, 18.0f);
+        set (P_VIB_RATE, 52.0f);
+        set (P_VIB_DEPTH, 16.0f);
+        set (P_SPACE_DECAY, 50.0f);
 
-            addProgram (presets[i].name, vals);
-        }
-    }
-
-    void registerExpansionPresets()
-    {
-        std::vector<BankParamSpec> specs;
-        specs.reserve ((size_t) numParams());
-        for (int i = 0; i < numParams(); ++i)
-        {
-            const auto& p = param (i);
-            specs.push_back ({ p.id, p.min, p.max, p.def, p.automatable });
-        }
-
-        PhaseBankLoader loader (std::move (specs));
-        loader.scanStandardLocations (mpc::detail::computePluginFolder());
-
-        for (const auto& bank : loader.banks())
-        {
-            std::vector<const ExpansionPreset*> sorted;
-            sorted.reserve (bank.presets.size());
-            for (const auto& bp : bank.presets) sorted.push_back (&bp);
-            std::stable_sort (sorted.begin(), sorted.end(),
-                              [] (const ExpansionPreset* a, const ExpansionPreset* b) {
-                                  return a->category < b->category;
-                              });
-            for (const ExpansionPreset* bp : sorted)
-                addProgram (PhaseBankLoader::formatProgramLabel (*bp).c_str(), bp->values);
-        }
+        storeParamQuiet (P_STAT_INFO, 0.0f);
+        storeParamQuiet (P_STAT_WAVE, 0.0f);
     }
 
     void storeParamQuiet (int idx, float plain)
@@ -477,7 +386,7 @@ private:
 
     void uiWorkerLoop()
     {
-        int prevML = -1, prevMR = -1, prevV = -1, prevProg = -1;
+        int prevML = 0, prevMR = 0, prevV = 0;
         int tick = 0;
         while (! stopWorker_.load (std::memory_order_acquire))
         {
@@ -487,13 +396,6 @@ private:
             tick = 0;
             if (! readyForHost_.load (std::memory_order_acquire)) continue;
 
-            const int prog = currentProgram();
-            if (prog != prevProg)
-            {
-                prevProg = prog;
-                bumpStatus (P_STAT_INFO);
-                bumpStatus (P_STAT_WAVE);
-            }
             const int mL = meterLAtomic_.load (std::memory_order_relaxed);
             if (mL != prevML)
             {
@@ -531,21 +433,10 @@ private:
     std::atomic<int>  meterLAtomic_ { 0 };
     std::atomic<int>  meterRAtomic_ { 0 };
     std::atomic<int>  activeVoicesAtomic_ { 0 };
-    std::atomic<int64_t> lastChunkLoadMs_ { 0 };
     std::array<std::atomic<bool>, P_COUNT> uiDirty_ {};
     std::thread worker_;
 };
 
 } // namespace phase
 
-extern "C" MPC_EXPORT AEffect* VSTPluginMain (audioMasterCallback host)
-{
-    return phase::PhasePlugin::createVstEffect (host);
-}
-
-#if defined(__APPLE__)
-extern "C" MPC_EXPORT AEffect* main_macho (audioMasterCallback host)
-{
-    return VSTPluginMain (host);
-}
-#endif
+MPC_PLUGIN_ENTRY (phase::PhasePlugin)

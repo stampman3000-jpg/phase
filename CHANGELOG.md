@@ -2,6 +2,13 @@
 
 All notable changes to Phase are documented here.
 
+## 1.1.0 (unreleased)
+
+- Migrated to MPC Plugin Builder SDK 1.2. One complete plugin folder contains the two standalone ARM libraries and the unsigned Apple silicon and Intel Mac bundles.
+- Added a two-tab macOS popout, an instrument Program Edit panel and the round Track Edit icon. The touchscreen has larger labels, live values and wider faders.
+- Moved all 32 factory sounds to portable XPLs in their released order, with Glassy Sine first. Added an offline converter for legacy JSON banks and removed runtime scans and VST program registration. The SDK's Default slot does not overwrite restored chunks when an older host sends a program change.
+- Verified factory, converted bank and edited project chunks against 1.0.3 locally. MPC Sounds browser behaviour still needs testing in MPC.
+
 ## 1.0.3
 
 - **Expansion preset bank loader (`bridge/PhaseBankLoader.h`):** Self-contained POSIX `dirent`/`stat` JSON loader (zero external deps, GLIBC 2.27 safe, never called on the audio thread) scanning `<drive>/MPC Documents/Phase Banks/` (persists across plugin updates), `<plugin folder>/Content/banks/`, and `<plugin folder>/banks/` on plugin load, appending expansion presets after the 32 factory presets grouped by category (`Cat: Name`, <= 23 chars). Skips malformed or unreadable files safely.

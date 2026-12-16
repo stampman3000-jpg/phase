@@ -1,41 +1,44 @@
 #!/bin/bash
-# Build & package Phase (UID PHSE) via official Akai MPC Plugin Builder SDK
-# and (optionally) Open MPC sdk_release.py for per-architecture catalog zips.
+# Build Phase's shared standalone/macOS folder and per-generation MPC zips.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MPC_SDK="${MPC_SDK:-}"
-OPEN_MPC="${OPEN_MPC:-}"
-VERSION="1.0.3"
+cd "$(dirname "$0")/.."
+export MPC_SDK="${MPC_SDK:?Set MPC_SDK to the Akai MPC Plugin Builder SDK 1.2 checkout}"
+export PYTHONDONTWRITEBYTECODE=1
+VERSION="1.1.0"
+project=plugins/phase
+tools="$MPC_SDK/tools"
+desktop=macOS-arm64,macOS-intel64
 
-if [ ! -f "$MPC_SDK/tools/build.py" ]; then
-  echo "ERROR: Set MPC_SDK to a checkout of https://github.com/inmusic-software/mpc-plugin-builder-sdk" >&2
-  exit 1
-fi
+python3 tools/gen_ui_assets.py
+python3 tools/gen_skins.py
+python3 "$tools/build.py" "$project" --target native --no-presets
+python3 tools/desktop.py
+python3 "$tools/build.py" "$project" --desktop --desktop-platforms "$desktop" --mac-sign none --no-validate
 
-echo "== 1/3: Generating Phase artwork & MPC skins =="
-python3 "$ROOT/tools/gen_ui_assets.py"
-python3 "$ROOT/tools/gen_skins.py"
-python3 "$ROOT/tools/render_preview.py"
+# The builder may report success after skipping a failed desktop target.
+python3 - "$project" "$desktop" <<'PY'
+import json
+from pathlib import Path
+import sys
 
-echo "== 2/3: Building Phase (native + ARM32 + ARM64 + validate) =="
-python3 "$MPC_SDK/tools/build.py" "$ROOT/plugins/phase"
+project = Path(sys.argv[1])
+source = json.loads((project / "plugin.json").read_text())
+bundle = project / "build" / f"{source['manufacturer']} - VST - {source['name']}"
+manifest = json.loads((bundle / "plugin.json").read_text())
+for key in ("file32", "file64", *sys.argv[2].split(",")):
+    if not manifest.get(key):
+        raise SystemExit(f"{bundle.name}: missing {key} in built plugin.json")
+    path = Path(manifest[key])
+    if (path.is_absolute() or ".." in path.parts or not (bundle / path).exists()
+            or any((bundle / member).is_symlink() for member in (path, *path.parents))):
+        raise SystemExit(f"{bundle.name}: {key} must refer to a real plugin-relative library")
+if any(path.is_symlink() for path in bundle.rglob("*")):
+    raise SystemExit(f"{bundle.name}: symlink in shared plugin folder")
+PY
 
-echo "== 3/3: Packaging deployable ZIPs =="
-mkdir -p "$ROOT/dist"
-if [ -n "$OPEN_MPC" ] && [ -f "$OPEN_MPC/tools/sdk_release.py" ]; then
-  python3 "$OPEN_MPC/tools/sdk_release.py" \
-    "$ROOT/plugins/phase/build/Stampman3000 - VST - Phase" \
-    --version "$VERSION" \
-    --id phase \
-    --repo stampman3000-jpg/phase \
-    --license GPL-3.0-or-later \
-    -o "$ROOT/dist" \
-    -- --about "CZ-derived phase-distortion polysynth based on CrispyZebra with 8 PD waveforms, dual-line layering, vibrato, stereo chorus and diffused Space FX."
-  for z in "$ROOT/dist/Phase-${VERSION}-mpc-armv7.zip" "$ROOT/dist/Phase-${VERSION}-mpc-aarch64.zip"; do
-    python3 "$OPEN_MPC/tools/catalog_check.py" "$z" --catalog
-  done
-else
-  python3 "$MPC_SDK/tools/package.py" "$ROOT/plugins/phase" --out "$ROOT/dist"
-fi
-ls -lh "$ROOT/dist"/*.zip
+python3 "$tools/validate.py" "$project" --strict
+python3 "$tools/presets.py" check "$project"
+python3 "$tools/preview_ui.py" "$project"
+python3 tools/ci_release_check.py --repo stampman3000-jpg/phase --license GPL-3.0-or-later \
+    --version "$VERSION" "$project"

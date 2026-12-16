@@ -1,14 +1,14 @@
 // Phase — Expansion bank loader unit tests.
 // Copyright (C) 2026 Stampman3000 — GNU General Public License v3.0 or later.
 
-#include "../bridge/PhaseBankLoader.h"
+#include "../tools/PhaseBankLoader.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
-#include <sys/stat.h>
+#include <filesystem>
 #include <unistd.h>
 #include <vector>
 
@@ -19,18 +19,6 @@ void require (bool ok, const char* msg)
     if (ok) return;
     std::fprintf (stderr, "FAIL: %s\n", msg);
     std::exit (1);
-}
-
-void mkdir_p (const std::string& path)
-{
-    std::string cur;
-    for (size_t i = 0; i < path.size(); ++i)
-    {
-        cur.push_back (path[i]);
-        if (path[i] == '/' && cur.size() > 1)
-            ::mkdir (cur.c_str(), 0755);
-    }
-    ::mkdir (cur.c_str(), 0755);
 }
 
 void write_text (const std::string& path, const std::string& body)
@@ -64,31 +52,7 @@ std::vector<phase::BankParamSpec> make_specs()
 
 int main (int argc, char** argv)
 {
-    // 1. Drive root derivation
-    require (phase::PhaseBankLoader::driveRootFromPluginFolder (
-                 "/sdcard/VST2 Plugins/Stampman3000 - VST - Phase") == "/sdcard",
-             "driveRootFromPluginFolder failed for /sdcard/VST2 Plugins");
-    require (phase::PhaseBankLoader::driveRootFromPluginFolder (
-                 "/nvme/Plugins/Stampman3000 - VST - Phase") == "/nvme",
-             "driveRootFromPluginFolder failed for /nvme/Plugins");
-
-    // 2. Category normalization and label formatting (<= 23 chars, Playful -> Misc)
-    {
-        phase::ExpansionPreset p1 { "Fixture Pluck", "Playful", {} };
-        require (phase::PhaseBankLoader::formatProgramLabel (p1) == "Misc: Fixture Pluck",
-                 "Playful should map to Misc");
-
-        phase::ExpansionPreset p2 { "Very Long Preset Name Here", "Experiment", {} };
-        const std::string lbl = phase::PhaseBankLoader::formatProgramLabel (p2);
-        require (lbl.size() <= 23, "formatted label exceeded 23 chars");
-        require (lbl.rfind ("Exp: ", 0) == 0, "long category should abbreviate to 3 chars");
-
-        phase::ExpansionPreset p3 { "Fixture Sine", "Keys", {} };
-        require (phase::PhaseBankLoader::formatProgramLabel (p3) == "Keys: Fixture Sine",
-                 "short category should stay intact");
-    }
-
-    // 3. Load the checked-in fixture bank under tests/fixtures
+    // Load the checked-in fixture bank under tests/fixtures
     {
         const std::string fixturesDir = (argc > 1) ? argv[1] : "tests/fixtures";
         phase::PhaseBankLoader loader (make_specs());
@@ -112,12 +76,14 @@ int main (int argc, char** argv)
         require (std::fabs (b.presets[1].values[13] - 0.0f) < 1e-5f, "non-automatable meter_l should stay default");
     }
 
-    // 4. Scan standard locations + skip corrupt/malformed files safely
-    const std::string root = "/tmp/phase_bank_test_" + std::to_string (::getpid());
+    // Scan explicit bank roots + skip corrupt/malformed files safely
+    char temp[] = "/tmp/phase_bank_test_XXXXXX";
+    require (::mkdtemp (temp) != nullptr, "could not create an isolated bank test directory");
+    const std::string root = temp;
     const std::string pluginDir = root + "/VST2 Plugins/Stampman3000 - VST - Phase";
-    mkdir_p (pluginDir + "/Content/banks");
-    mkdir_p (pluginDir + "/banks");
-    mkdir_p (root + "/MPC Documents/Phase Banks");
+    std::filesystem::create_directories (pluginDir + "/Content/banks");
+    std::filesystem::create_directories (pluginDir + "/banks");
+    std::filesystem::create_directories (root + "/MPC Documents/Phase Banks");
 
     // Corrupt / bad files that must be skipped without crashing
     write_text (pluginDir + "/Content/banks/broken.json", "{ not valid json !!!");
@@ -153,7 +119,9 @@ int main (int argc, char** argv)
     })");
 
     phase::PhaseBankLoader loader (make_specs());
-    loader.scanStandardLocations (pluginDir);
+    loader.scanBanksDir (pluginDir + "/Content/banks");
+    loader.scanBanksDir (pluginDir + "/banks");
+    loader.scanBanksDir (root + "/MPC Documents/Phase Banks");
 
     require (loader.banks().size() == 3, "expected 3 valid banks across standard locations");
     require (loader.banks()[0].name == "Alpha Pack" && loader.banks()[0].presets.size() == 1,
@@ -165,9 +133,8 @@ int main (int argc, char** argv)
              loader.banks()[2].presets[0].name == "Kept Bell",
              "MPC Documents/Phase Banks scan or pick:false filtering failed");
 
-    const std::string rmCmd = "rm -rf " + root;
-    (void) std::system (rmCmd.c_str());
+    std::filesystem::remove_all (root);
 
-    std::puts ("PASS  Phase bank loader tests (fixture, standard locations, bad-file safety, clamping)");
+    std::puts ("PASS  Phase bank loader tests (fixture, explicit bank roots, malformed files, clamping)");
     return 0;
 }

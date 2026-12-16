@@ -2,9 +2,7 @@
 // Copyright (C) 2026 Stampman3000 — GNU General Public License v3.0 or later.
 //
 // Modeled on Sidboy's bank_loader.h (adapted from OP3000's bank loader).
-// Scans <plugin folder>/Content/banks/, <plugin folder>/banks/, and
-// <drive>/MPC Documents/Phase Banks/ using POSIX dirent/stat (GLIBC-2.27 safe,
-// zero external dependencies, never called on the audio thread).
+// Used offline by the XPL converter with explicitly supplied files or bank roots.
 //
 // Supported expansion formats:
 //   1. Pack JSON file:   { "title"|"pack": "Pack Name", "base": {...},
@@ -17,6 +15,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -237,27 +236,20 @@ public:
             idMap_[specs_[i].id] = (int) i;
     }
 
-    void scanStandardLocations (const std::string& pluginFolder)
+    void scanBankFile (const std::string& path)
     {
-        if (! pluginFolder.empty())
-        {
-            scanBanksDir (pluginFolder + "/Content/banks");
-            scanBanksDir (pluginFolder + "/banks");
-
-            const std::string driveRoot = driveRootFromPluginFolder (pluginFolder);
-            if (! driveRoot.empty())
-            {
-                scanBanksDir (driveRoot + "/MPC Documents/Phase Banks");
-                scanBanksDir (driveRoot + "/MPC Documents/Plugin Presets/Instruments/Stampman3000 - VST - Phase");
-            }
-        }
-        scanBanksDir ("/sdcard/MPC Documents/Phase Banks");
-        scanBanksDir ("/nvme/MPC Documents/Phase Banks");
+        if (! visitedFiles_.insert (path).second) return;
+        const std::string name = std::filesystem::path (path).filename().string();
+        if (! hasJsonExt (name)) return;
+        ExpansionBank loose { "User", {} };
+        loadJsonFile (path, cleanBankName (stripExt (name)), "", loose.presets);
+        if (! loose.presets.empty())
+            mergeOrAddBank (std::move (loose));
     }
 
     void scanBanksDir (const std::string& dir)
     {
-        if (dir.empty() || ! visitedDirs_.insert (dir).second) return;
+        if (dir.empty() || ! visitDirectory (dir)) return;
         if (! isDirectory (dir)) return;
 
         std::vector<std::string> entries = listDirSorted (dir);
@@ -299,35 +291,14 @@ public:
         return raw;
     }
 
-    // Format label for MPC's 24-char VST program name: "Cat: Name" (trimmed to 23 chars).
-    static std::string formatProgramLabel (const ExpansionPreset& p)
-    {
-        std::string label = p.name;
-        const std::string normCat = normalizeCategory (p.category);
-        if (! normCat.empty() && normCat != "User")
-        {
-            std::string cat = normCat;
-            if (cat.size() + 2 + p.name.size() > 23 && cat.size() > 3)
-                cat = cat.substr (0, 3);
-            label = cat + ": " + p.name;
-        }
-        if (label.size() > 23) label.resize (23);
-        return label;
-    }
-
-    static std::string driveRootFromPluginFolder (const std::string& folder)
-    {
-        static const char* markers[] = { "/VST2 Plugins/", "/Plugins/", "/VST2 Plugins", "/Plugins" };
-        for (const char* m : markers)
-        {
-            const size_t pos = folder.find (m);
-            if (pos != std::string::npos && pos > 0)
-                return folder.substr (0, pos);
-        }
-        return {};
-    }
-
 private:
+    bool visitDirectory (const std::string& dir)
+    {
+        std::error_code error;
+        const auto canonical = std::filesystem::canonical (dir, error);
+        return ! error && visitedDirs_.insert (canonical).second;
+    }
+
     static bool isDirectory (const std::string& path)
     {
         struct stat st {};
@@ -393,6 +364,7 @@ private:
 
     void loadBankFolder (const std::string& dir, const std::string& category, ExpansionBank& bank)
     {
+        if (! visitDirectory (dir)) return;
         for (const auto& entry : listDirSorted (dir))
         {
             if (entry.empty() || entry[0] == '.') continue;
@@ -529,7 +501,8 @@ private:
 
     std::vector<BankParamSpec> specs_;
     std::map<std::string, int> idMap_;
-    std::set<std::string> visitedDirs_;
+    std::set<std::filesystem::path> visitedDirs_;
+    std::set<std::string> visitedFiles_;
     std::vector<ExpansionBank> banks_;
 };
 

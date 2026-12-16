@@ -15,6 +15,7 @@ import json
 import math
 import os
 import random
+import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,6 +24,9 @@ MANIFEST = os.path.join(ROOT, "tools", "ui_manifest.json")
 
 W, H = 1280, 628
 SS = 2
+FADER_W, FADER_H = 48, 144
+WAVE_W, WAVE_H = 164, 76
+DESKTOP_FADER_H = 200
 
 # Purple & Green Industrial Palette (matching Johnny's hardware suite)
 WHITE      = (224, 238, 232, 255)  # crisp mint-white
@@ -62,7 +66,7 @@ def load_font(px, bold=True):
                     return ImageFont.truetype(p, int(px))
                 except Exception:
                     pass
-    return ImageFont.load_default()
+    return ImageFont.load_default(size=int(px))
 
 
 def draw_text(img, text, x, y, size_px, fill=WHITE, align="center", bold=True, track=0.05):
@@ -240,21 +244,18 @@ def draw_waveform_legend_chart(img, x, y, w, h):
     dr = ImageDraw.Draw(img)
     x0, y0, x1, y1 = int(x * SS), int(y * SS), int((x + w) * SS), int((y + h) * SS)
     dr.rounded_rectangle([x0, y0, x1, y1], radius=3 * SS, fill=(17, 20, 24, 255), outline=CZ_LINE, width=SS)
-    draw_text(img, "PD WAVEFORM TABLE", (x + w / 2) * SS, (y + 10) * SS, 7.6, fill=OFF_WHITE, align="center", bold=True, track=0.14)
-    dr.line([(x0 + 6 * SS, (y + 19) * SS), (x1 - 6 * SS, (y + 19) * SS)], fill=(64, 70, 78, 255), width=SS)
-
-    labels = ["1 SAW", "2 SQR", "3 PLS", "4 DBL", "5 S-PL", "6 R-SW", "7 R-TR", "8 R-TP"]
+    labels = ["SAW", "SQR", "PLS", "DSIN", "S-PL", "RZ-S", "RZ-T", "RZ-P"]
     cw = (w - 14) / 4.0
-    ch = (h - 24) / 2.0
+    ch = (h - 4) / 2.0
     for idx, lbl in enumerate(labels):
         col = idx % 4
         row = idx // 4
         cx = x + 7 + col * cw
-        cy = y + 23 + row * ch
+        cy = y + 2 + row * ch
         # Draw tiny crisp silkscreen waveform glyph
         gx0 = (cx + 6) * SS
         gx1 = (cx + cw - 6) * SS
-        gy_mid = (cy + 13) * SS
+        gy_mid = (cy + 14) * SS
         gh = 8.0 * SS
         pts = []
         for s in range(36):
@@ -263,7 +264,7 @@ def draw_waveform_legend_chart(img, x, y, w, h):
             pts.append((gx0 + t * (gx1 - gx0), gy_mid - v * gh))
         line_col = CZ_CORAL_H if idx >= 5 else CZ_TEAL_HI
         dr.line(pts, fill=line_col, width=int(1.25 * SS))
-        draw_text(img, lbl, (cx + cw / 2) * SS, (cy + 27) * SS, 7.0, fill=OFF_WHITE, align="center", bold=True, track=0.04)
+        draw_text(img, lbl, (cx + cw / 2) * SS, (cy + 28) * SS, 22, fill=OFF_WHITE, align="center", bold=True, track=0.04)
 
 
 def draw_cz101_header(img, page_tag):
@@ -274,56 +275,38 @@ def draw_cz101_header(img, page_tag):
     draw_text(img, "PH", 28 * SS, 36 * SS, 33, fill=WHITE, align="left", bold=True, track=0.02)
     draw_text(img, "ASE", 74 * SS, 36 * SS, 33, fill=CZ_TEAL_HI, align="left", bold=True, track=0.02)
 
-    # Crisp model pill badge next to logo
-    dr.rounded_rectangle([168 * SS, 22 * SS, 232 * SS, 42 * SS], radius=2 * SS, fill=CZ_CORAL)
-    draw_text(img, "PD-101", 200 * SS, 32.5 * SS, 9.2, fill=WHITE, align="center", bold=True, track=0.08)
-
-    # Thin double Casio stripe under logo
+    # Purple and green rules under the nameplate.
     dr.rectangle([28 * SS, 57 * SS, 316 * SS, 60 * SS], fill=CZ_TEAL)
     dr.rectangle([28 * SS, 62 * SS, 224 * SS, 64 * SS], fill=CZ_CORAL)
-    draw_text(img, "PHASE DISTORTION SYNTHESIZER", 28 * SS, 76 * SS, 9.2, fill=WHITE, align="left", bold=True, track=0.11)
-    draw_text(img, page_tag, 28 * SS, 95 * SS, 8.2, fill=OFF_WHITE, align="left", bold=True, track=0.08)
+    draw_text(img, page_tag, 28 * SS, 86 * SS, 22, fill=OFF_WHITE, align="left", bold=True, track=0.02)
 
-    # Center: Silver-framed Casio LCD (x=344..882, y=18..106)
+    # The two status lines, scope and stereo meters share a silver LCD.
     draw_silver_cz_lcd(img, 344, 18, 538, 88)
-    draw_text(img, "L", 834 * SS, 98 * SS, 7.6, fill=LCD_INK, align="center", bold=True)
-    draw_text(img, "R", 862 * SS, 98 * SS, 7.6, fill=LCD_INK, align="center", bold=True)
+    draw_text(img, "L", 834 * SS, 94 * SS, 22, fill=LCD_INK, align="center", bold=True)
+    draw_text(img, "R", 862 * SS, 94 * SS, 22, fill=LCD_INK, align="center", bold=True)
 
     # Right: Authentic CZ-101 Waveform Table printed on faceplate (x=904..1254, y=16..108)
     draw_waveform_legend_chart(img, 904, 16, 350, 92)
 
 
-def draw_cz_schematic_box(img, x, y, w, h, badge_text, sub_text, accent, bank_tag):
-    """Draw a true 1984 Casio CZ-101 hairline schematic outline box with flat colour pill header."""
+def draw_cz_schematic_box(img, x, y, w, h, title, accent, bank):
+    """Draw a faceplate section and its Q-Link bank heading."""
     dr = ImageDraw.Draw(img)
-    x0, y0, x1, y1 = int(x * SS), int(y * SS), int((x + w) * SS), int((y + h) * SS)
-
-    # Recessed panel work area (#141519) + crisp hairline outline
+    x0, y0, x1, y1 = (n * SS for n in (x, y, x + w, y + h))
     dr.rounded_rectangle([x0, y0 + 10 * SS, x1, y1], radius=4 * SS,
-                         fill=(20, 21, 25, 255), outline=CZ_LINE, width=int(1.25 * SS))
-    # Subtle accent hairline along top edge inside box
-    dr.line([(x0 + 4 * SS, y0 + 10 * SS), (x1 - 4 * SS, y0 + 10 * SS)], fill=accent, width=int(1.5 * SS))
+                         fill=(20, 21, 25, 255), outline=CZ_LINE, width=SS)
+    dr.line([(x0 + 4 * SS, y0 + 10 * SS), (x1 - 4 * SS, y0 + 10 * SS)],
+            fill=accent, width=2 * SS)
 
-    # Flat rectangular colour badge straddling the top border
-    bw = (len(badge_text) * 9.6 + 24) * SS
-    bx0 = x0 + 14 * SS
-    by0 = y0
-    by1 = y0 + 21 * SS
-    dr.rectangle([bx0, by0, bx0 + bw, by1], fill=accent)
-    ink = DARK_INK if (accent[0] * 0.3 + accent[1] * 0.59 + accent[2] * 0.11) > 145 else WHITE
-    draw_text(img, badge_text, bx0 + bw / 2.0, (by0 + by1) / 2.0, 10.6, fill=ink, align="center", bold=True, track=0.10)
+    left = x0 + 14 * SS
+    right = left + 194 * SS
+    dr.rectangle([left, y0, right, y0 + 29 * SS], fill=accent)
+    ink = WHITE if accent == CZ_CORAL else DARK_INK
+    draw_text(img, title, (left + right) / 2, y0 + 14 * SS, 22, fill=ink, track=0.02)
 
-    # Clean technical sub-label inline on top border with chassis knock-out gap
-    sub_x = bx0 + bw + 8 * SS
-    sub_w = (len(sub_text) * 6.4 + 14) * SS
-    dr.rectangle([sub_x - 2 * SS, by0 + 2 * SS, sub_x + sub_w, by1 - 2 * SS], fill=(15, 16, 20, 255))
-    draw_text(img, sub_text, sub_x + 5 * SS, (by0 + by1) / 2.0 + 0.5 * SS, 8.6, fill=OFF_WHITE, align="left", bold=True, track=0.08)
-
-    # Subtle Q-Link bank indicator on right of top line
-    tbw = 58 * SS
-    tx1 = x1 - 12 * SS
-    dr.rectangle([tx1 - tbw, by0 + 2 * SS, tx1, by1 - 2 * SS], fill=(20, 21, 25, 255), outline=CZ_LINE, width=SS)
-    draw_text(img, bank_tag, tx1 - tbw / 2.0, (by0 + by1) / 2.0, 7.6, fill=MUTED, align="center", bold=True, track=0.08)
+    right = x1 - 12 * SS
+    dr.rectangle([right - 100 * SS, y0, right, y0 + 28 * SS], fill=(20, 21, 25, 255))
+    draw_text(img, f"BANK {bank}", right - 50 * SS, y0 + 14 * SS, 22, fill=OFF_WHITE, track=0.02)
 
 
 def draw_signal_arrow(img, x0, x1, y, accent=CZ_TEAL_HI):
@@ -335,71 +318,36 @@ def draw_signal_arrow(img, x0, x1, y, accent=CZ_TEAL_HI):
     dr.polygon([(xb, yy), (xb - 9 * SS, yy - 5 * SS), (xb - 9 * SS, yy + 5 * SS)], fill=accent)
 
 
-def choice_ticks(labels):
-    n = len(labels)
-    if n <= 1:
-        return [(0.0, labels[0])]
-    return [(i / float(n - 1), lb) for i, lb in enumerate(labels)]
-
-
-def draw_dial_scale(img, dr, cx, cy, r_dial, label, kind="pot", ticks=None,
-                    start_deg=-135, end_deg=135, accent=CZ_TEAL_HI, label_y_offset=61):
+def draw_dial_scale(img, dr, cx, cy, radius, label, ticks, start_deg, end_deg, accent, bipolar):
     cx_s, cy_s = cx * SS, cy * SS
-    r_in = (r_dial + 5.0) * SS
-    r_out = (r_dial + 10.5) * SS
-    r_lbl = (r_dial + 21.0) * SS
 
-    def pt(deg, rad):
-        a = math.radians(deg - 90.0)
-        return (cx_s + rad * math.cos(a), cy_s + rad * math.sin(a))
+    def point(angle, r):
+        a = math.radians(angle - 90.0)
+        return (cx_s + r * SS * math.cos(a), cy_s + r * SS * math.sin(a))
 
-    if kind == "choice" and ticks:
-        for norm, txt in ticks:
-            deg = start_deg + norm * (end_deg - start_deg)
-            dr.line([pt(deg, r_in), pt(deg, r_out + 1.2 * SS)], fill=accent, width=int(1.6 * SS))
-            lx, ly = pt(deg, r_lbl + 2 * SS)
-            draw_text(img, txt, lx, ly, 8.0, fill=WHITE, align="center", bold=True, track=0.02)
-    else:
-        for i in range(11):
-            u = i / 10.0
-            deg = start_deg + u * (end_deg - start_deg)
-            major = (i in (0, 5, 10))
-            col = accent if (kind == "bipolar" and i == 5) else (OFF_WHITE if major else MUTED)
-            dr.line([pt(deg, r_in), pt(deg, r_out if major else r_out - 2.5 * SS)],
-                    fill=col, width=int((1.6 if major else 1.0) * SS))
-        if kind == "bipolar":
-            draw_text(img, "-", *pt(start_deg, r_lbl), 9.5, fill=OFF_WHITE, align="center", bold=True)
-            draw_text(img, "0", *pt(0, r_lbl - 2 * SS), 8.2, fill=accent, align="center", bold=True)
-            draw_text(img, "+", *pt(end_deg, r_lbl), 9.5, fill=OFF_WHITE, align="center", bold=True)
-        else:
-            draw_text(img, "0",  *pt(start_deg, r_lbl), 8.0, fill=OFF_WHITE, align="center", bold=True)
-            draw_text(img, "50", *pt(0, r_lbl - 2 * SS), 7.6, fill=MUTED, align="center", bold=True)
-            draw_text(img, "99", *pt(end_deg, r_lbl), 8.0, fill=OFF_WHITE, align="center", bold=True)
+    for i in range(ticks):
+        angle = start_deg + i / (ticks - 1) * (end_deg - start_deg)
+        major = i in (0, ticks // 2, ticks - 1)
+        colour = accent if bipolar and i == ticks // 2 else (OFF_WHITE if major else accent)
+        dr.line([point(angle, radius + 5), point(angle, radius + (11 if major else 8))],
+                fill=colour, width=(2 if major else 1) * SS)
 
-    draw_text(img, label, cx_s, (cy + label_y_offset) * SS, 10.2, fill=WHITE, align="center", bold=True, track=0.08)
+    draw_text(img, label, cx_s, (cy + 62) * SS, 22, fill=WHITE, track=0.012)
 
 
-def draw_mini_slider_scale(img, dr, cx, cy, fw, fh, label, top_lbl="99", bot_lbl="0",
-                           bipolar=False, accent=CZ_CORAL_H):
-    """Authentic 1984 Casio CZ-101 mini-slider 0..99 hairline graduation scale."""
-    cx_s, cy_s = cx * SS, cy * SS
-    half_h = (fh * 0.39) * SS
+def draw_mini_slider_scale(img, dr, cx, cy, fw, fh, label, bipolar, accent):
+    """Draw unobstructed scale marks beside the slider and its larger caption."""
     xl = (cx - fw * 0.48) * SS
     xr = (cx + fw * 0.48) * SS
-
     for i in range(9):
-        u = i / 8.0
-        yy = cy_s + half_h - u * (2.0 * half_h)
-        major = (i in (0, 4, 8))
-        tlen = (9.0 if major else 5.0) * SS
-        col = accent if ((bipolar and i == 4) or (not bipolar and i == 8)) else (OFF_WHITE if major else MUTED)
-        w_ln = int((1.5 if major else 1.0) * SS)
-        dr.line([(xl - tlen, yy), (xl - 2 * SS, yy)], fill=col, width=w_ln)
-        dr.line([(xr + 2 * SS, yy), (xr + tlen, yy)], fill=col, width=w_ln)
+        yy = (cy + fh * 0.39 * (1 - i / 4.0)) * SS
+        major = i in (0, 4, 8)
+        length = (9 if major else 5) * SS
+        colour = accent if i == (4 if bipolar else 8) else (OFF_WHITE if major else MUTED)
+        dr.line([(xl - length, yy), (xl - 2 * SS, yy)], fill=colour, width=SS)
+        dr.line([(xr + 2 * SS, yy), (xr + length, yy)], fill=colour, width=SS)
 
-    draw_text(img, top_lbl, cx_s, (cy - fh * 0.50 - 9) * SS, 8.0, fill=accent, align="center", bold=True, track=0.04)
-    draw_text(img, bot_lbl, cx_s, (cy + fh * 0.50 + 8) * SS, 8.0, fill=MUTED, align="center", bold=True, track=0.04)
-    draw_text(img, label,   cx_s, (cy + fh * 0.50 + 25) * SS, 10.2, fill=WHITE, align="center", bold=True, track=0.08)
+    draw_text(img, label, cx * SS, (cy + fh / 2 + 17) * SS, 22, fill=WHITE, track=0.012)
 
 
 def make_flat_cz_dial(filename, sz, frames, indicator_rgb, start_deg=-135, end_deg=135):
@@ -518,16 +466,16 @@ def make_cz_mini_slider(filename, fw, fh, frames, stripe_rgb):
     strip.save(os.path.join(SKIN_DIR, filename))
 
 
-def make_wave_lcd_strip(filename, w=200, h=76):
+def make_wave_lcd_strip(filename, w, h):
     """Render compact 8-frame Casio LCD Phase Distortion waveform scope inside the silver LCD."""
-    names = ["01 SAW", "02 SQR", "03 PLS", "04 DBL", "05 S-PL", "06 RZ-SW", "07 RZ-TR", "08 RZ-TP"]
+    names = ["SAW", "SQR", "PLS", "DBL SINE", "SAW PULSE", "REZ SAW", "REZ TRI", "REZ TRAP"]
     strip = Image.new("RGBA", (w, h * 8), (0, 0, 0, 0))
     for wi, title in enumerate(names):
         im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
         dr = ImageDraw.Draw(im)
 
-        draw_text(im, title, 8 * SS, 11 * SS, 8.8, fill=LCD_INK, align="left", bold=True, track=0.06)
-        gx0, gy0, gx1, gy1 = 6 * SS, 22 * SS, (w - 6) * SS, (h - 6) * SS
+        draw_text(im, title, 8 * SS, 14 * SS, 22, fill=LCD_INK, align="left", bold=True, track=0.06)
+        gx0, gy0, gx1, gy1 = 6 * SS, 29 * SS, (w - 6) * SS, (h - 6) * SS
         dr.rectangle([gx0, gy0, gx1, gy1], outline=(76, 98, 64, 175), width=SS)
         mid_y = (gy0 + gy1) / 2.0
         dr.line([(gx0 + 2 * SS, mid_y), (gx1 - 2 * SS, mid_y)], fill=(96, 118, 82, 140), width=SS)
@@ -553,8 +501,8 @@ def make_meter_lcd_strip(filename, w=20, h=62):
     for lvl in range(8):
         im = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
         dr = ImageDraw.Draw(im)
-        seg_h = 5.4 * SS
-        gap = 2.6 * SS
+        seg_h = 4.8 * SS
+        gap = 2.5 * SS
         y_bot = (h - 3) * SS
         for s in range(7):
             y1 = y_bot - s * (seg_h + gap)
@@ -568,82 +516,75 @@ def make_meter_lcd_strip(filename, w=20, h=62):
 
 def build_page1():
     img = make_cz101_chassis(seed=101)
-    draw_cz101_header(img, "PAGE 1: DCO 1 • LIVE DCW TIMBRE • DCW & DCA ENVELOPES")
+    draw_cz101_header(img, "VOICE & ENVELOPES")
     dr = ImageDraw.Draw(img)
 
     # 2x2 Casio CZ-101 Technical Schematic Grid (Row 1 = Flat CZ Dials, Row 2 = Casio Mini-Sliders)
-    draw_cz_schematic_box(img, 26,  136, 590, 224, "DCO 1",      "WAVEFORM & MODULATION",     CZ_TEAL,  "BANK 1")
-    draw_cz_schematic_box(img, 664, 136, 590, 224, "DCW & OUT",  "LIVE TIMBRE • CHORUS • VOL", CZ_CORAL, "BANK 2")
-    draw_cz_schematic_box(img, 26,  374, 590, 234, "DCW EG",     "PHASE DISTORTION ENVELOPE", CZ_CORAL, "BANK 3")
-    draw_cz_schematic_box(img, 664, 374, 590, 234, "DCA EG",     "AMPLITUDE ENVELOPE",        CZ_IVORY, "BANK 4")
+    draw_cz_schematic_box(img, 26,  136, 590, 224, "DCO 1", CZ_TEAL, 1)
+    draw_cz_schematic_box(img, 664, 136, 590, 224, "DCW & OUT", CZ_CORAL, 2)
+    draw_cz_schematic_box(img, 26,  374, 590, 234, "DCW EG", CZ_CORAL, 3)
+    draw_cz_schematic_box(img, 664, 374, 590, 234, "DCA EG", CZ_IVORY, 4)
 
     # Signal-flow arrow between DCO 1 -> DCW & OUT
     draw_signal_arrow(img, 622, 658, 254, accent=CZ_TEAL_HI)
 
-    w1_short = ["SAW", "SQR", "PLS", "DBL", "S-PL", "R-SW", "R-TR", "R-TP"]
-    w2_short = ["OFF", "SAW", "SQR", "PLS", "DBL", "S-PL", "R-SW", "R-TR", "R-TP"]
-
     y_row1 = 254
     dials_spec = [
         # Bank 1: DCO 1 (4 flat matte-black CZ dials in one wide row)
-        (1, "line_mode",  104, y_row1, 66, "dial_cz_teal_4way.png",  4, "LINE MODE", "choice",
-         choice_ticks(["L1", "L2", "1+2", "1-2"]), -75, 75, CZ_TEAL_HI),
-        (2, "l1_wave1",   250, y_row1, 66, "dial_cz_teal_8way.png",  8, "WAVE 1",    "choice",
-         choice_ticks(w1_short), -135, 135, CZ_TEAL_HI),
-        (3, "l1_wave2",   396, y_row1, 66, "dial_cz_teal_9way.png",  9, "WAVE 2",    "choice",
-         choice_ticks(w2_short), -140, 140, CZ_TEAL_HI),
-        (4, "mod_mode",   542, y_row1, 66, "dial_cz_coral_4way.png", 4, "RING / NOI","choice",
-         choice_ticks(["OFF", "RING", "NOI", "R+N"]), -75, 75, CZ_CORAL_H),
+        (1, "line_mode",  104, y_row1, 66, "dial_cz_teal_4way.png",  4, "LINE MODE", "choice", -75, 75, CZ_TEAL_HI),
+        (2, "l1_wave1",   250, y_row1, 66, "dial_cz_teal_8way.png",  8, "WAVE 1",    "choice", -135, 135, CZ_TEAL_HI),
+        (3, "l1_wave2",   396, y_row1, 66, "dial_cz_teal_9way.png",  9, "WAVE 2",    "choice", -140, 140, CZ_TEAL_HI),
+        (4, "mod_mode",   542, y_row1, 66, "dial_cz_coral_4way.png", 4, "MOD MODE","choice", -75, 75, CZ_CORAL_H),
 
         # Bank 2: DCW TIMBRE & MASTER (4 flat matte-black CZ dials)
-        (5,  "dcw_timbre", 742, y_row1, 72, "dial_cz_coral_hero.png", 65, "DCW TIMBRE", "pot", None, -135, 135, CZ_CORAL_H),
-        (15, "dcw_env",    888, y_row1, 66, "dial_cz_coral_pot.png",  65, "DCW ENV",    "pot", None, -135, 135, CZ_CORAL_H),
-        (14, "chorus",    1034, y_row1, 66, "dial_cz_teal_pot.png",   65, "CHORUS",     "pot", None, -135, 135, CZ_TEAL_HI),
-        (0,  "volume",    1180, y_row1, 70, "dial_cz_white_hero.png", 65, "VOLUME",     "pot", None, -135, 135, WHITE),
+        (5,  "dcw_timbre", 742, y_row1, 72, "dial_cz_coral_hero.png", 65, "TIMBRE",     "pot", -135, 135, CZ_CORAL_H),
+        (15, "dcw_env",    888, y_row1, 66, "dial_cz_coral_pot.png",  65, "DCW ENV",    "pot", -135, 135, CZ_CORAL_H),
+        (14, "chorus",    1034, y_row1, 66, "dial_cz_teal_pot.png",   65, "CHORUS",     "pot", -135, 135, CZ_TEAL_HI),
+        (0,  "volume",    1180, y_row1, 70, "dial_cz_white_hero.png", 65, "VOLUME",     "pot", -135, 135, WHITE),
     ]
 
     # Row 2: Compact Casio CZ-101 Mini-Sliders (DCW EG & DCA EG)
-    y_row2 = 496
-    fw, fh = 44, 144
+    y_row2 = 500
+    fw, fh = FADER_W, FADER_H
     sliders_spec = [
         # Bank 3: DCW ENVELOPE
-        (6,  "dcw_att", 110, y_row2, fw, fh, "slider_cz_coral.png", 65, "ATTACK",  "SLOW", "FAST", False, CZ_CORAL_H),
-        (7,  "dcw_dec", 252, y_row2, fw, fh, "slider_cz_coral.png", 65, "DECAY",   "LONG", "SNAP", False, CZ_CORAL_H),
-        (8,  "dcw_sus", 394, y_row2, fw, fh, "slider_cz_coral.png", 65, "SUSTAIN", "99",   "0",    False, CZ_CORAL_H),
-        (13, "dcw_rel", 536, y_row2, fw, fh, "slider_cz_coral.png", 65, "RELEASE", "LONG", "DRY",  False, CZ_CORAL_H),
+        (6,  "dcw_att", 110, y_row2, fw, fh, "slider_cz_coral.png", 65, "ATTACK", False, CZ_CORAL_H),
+        (7,  "dcw_dec", 252, y_row2, fw, fh, "slider_cz_coral.png", 65, "DECAY", False, CZ_CORAL_H),
+        (8,  "dcw_sus", 394, y_row2, fw, fh, "slider_cz_coral.png", 65, "SUSTAIN",    False, CZ_CORAL_H),
+        (13, "dcw_rel", 536, y_row2, fw, fh, "slider_cz_coral.png", 65, "RELEASE",  False, CZ_CORAL_H),
 
         # Bank 4: DCA ENVELOPE
-        (9,  "dca_att",  748, y_row2, fw, fh, "slider_cz_ivory.png", 65, "ATTACK",  "SLOW", "FAST", False, CZ_IVORY),
-        (10, "dca_dec",  890, y_row2, fw, fh, "slider_cz_ivory.png", 65, "DECAY",   "LONG", "SNAP", False, CZ_IVORY),
-        (11, "dca_sus", 1032, y_row2, fw, fh, "slider_cz_ivory.png", 65, "SUSTAIN", "99",   "0",    False, CZ_IVORY),
-        (12, "dca_rel", 1174, y_row2, fw, fh, "slider_cz_ivory.png", 65, "RELEASE", "LONG", "DRY",  False, CZ_IVORY),
+        (9,  "dca_att",  748, y_row2, fw, fh, "slider_cz_ivory.png", 65, "ATTACK", False, CZ_IVORY),
+        (10, "dca_dec",  890, y_row2, fw, fh, "slider_cz_ivory.png", 65, "DECAY", False, CZ_IVORY),
+        (11, "dca_sus", 1032, y_row2, fw, fh, "slider_cz_ivory.png", 65, "SUSTAIN",    False, CZ_IVORY),
+        (12, "dca_rel", 1174, y_row2, fw, fh, "slider_cz_ivory.png", 65, "RELEASE",  False, CZ_IVORY),
     ]
 
     knobs = []
-    for pidx, kid, cx, cy, sz, strip, frames, lbl, kind, ticks, a0, a1, acc in dials_spec:
-        draw_dial_scale(img, dr, cx, cy, sz * 0.43, lbl, kind=kind, ticks=ticks,
-                        start_deg=a0, end_deg=a1, accent=acc, label_y_offset=64 if sz >= 70 else 61)
+    for pidx, kid, cx, cy, sz, strip, frames, lbl, kind, a0, a1, acc in dials_spec:
+        draw_dial_scale(img, dr, cx, cy, sz * 0.43, lbl, frames if kind == "choice" else 11,
+                        a0, a1, acc, kind == "bipolar")
         knobs.append({
             "param": pidx, "id": kid, "cx": cx, "cy": cy, "w": sz, "h": sz,
             "strip": strip, "frames": frames, "bipolar": (kind == "bipolar"),
         })
 
-    for pidx, kid, cx, cy, fw_, fh_, strip, frames, lbl, tlbl, blbl, bip, acc in sliders_spec:
-        draw_mini_slider_scale(img, dr, cx, cy, fw_, fh_, lbl, top_lbl=tlbl, bot_lbl=blbl, bipolar=bip, accent=acc)
+    for pidx, kid, cx, cy, fw_, fh_, strip, frames, lbl, bip, acc in sliders_spec:
+        draw_mini_slider_scale(img, dr, cx, cy, fw_, fh_, lbl, bip, acc)
         knobs.append({
             "param": pidx, "id": kid, "cx": cx, "cy": cy, "w": fw_, "h": fh_,
             "strip": strip, "frames": frames, "bipolar": bip,
         })
 
     strips = [
-        {"param": 2,  "id": "wave_lcd_p1", "cx": 716, "cy": 61, "w": 200, "h": 76, "strip": "wave_lcd_8.png",  "frames": 8},
-        {"param": 32, "id": "meter_l_p1",  "cx": 834, "cy": 56, "w": 20,  "h": 62, "strip": "meter_lcd_8.png", "frames": 8},
-        {"param": 33, "id": "meter_r_p1",  "cx": 862, "cy": 56, "w": 20,  "h": 62, "strip": "meter_lcd_8.png", "frames": 8},
+        {"param": 2,  "id": "wave_lcd_p1", "cx": 729, "cy": 61, "w": WAVE_W, "h": WAVE_H, "strip": "wave_lcd_8.png",  "frames": 8},
+        {"param": 32, "id": "meter_l_p1",  "cx": 834, "cy": 51, "w": 20,  "h": 54, "strip": "meter_lcd_8.png", "frames": 8},
+        {"param": 33, "id": "meter_r_p1",  "cx": 862, "cy": 51, "w": 20,  "h": 54, "strip": "meter_lcd_8.png", "frames": 8},
     ]
 
     labels = [
-        {"param": 34, "id": "stat_info_p1", "x": 350, "y": 24, "w": 254, "h": 34, "size": 17, "color": "ff162418"},
-        {"param": 35, "id": "stat_wave_p1", "x": 350, "y": 65, "w": 254, "h": 34, "size": 16, "color": "ff162418"},
+        {"param": 34, "id": "stat_info_p1", "x": 355, "y": 24, "w": 291, "h": 34, "size": 22, "color": "ff162418"},
+        {"param": 35, "id": "stat_wave_p1", "x": 355, "y": 65, "w": 291, "h": 34, "size": 22, "color": "ff162418"},
     ]
 
     out = img.resize((W, H), Image.LANCZOS).convert("RGB")
@@ -653,80 +594,73 @@ def build_page1():
 
 def build_page2():
     img = make_cz101_chassis(seed=102)
-    draw_cz101_header(img, "PAGE 2: LINE 2 DETUNE & LAYER • PITCH EG • VIB & SPACE FX")
+    draw_cz101_header(img, "LINE 2 / MODULATION")
     dr = ImageDraw.Draw(img)
 
-    draw_cz_schematic_box(img, 26,  136, 590, 224, "DCO 2",       "LINE 2 WAVE & INTERVAL",     CZ_TEAL,   "BANK 1")
-    draw_cz_schematic_box(img, 664, 136, 590, 224, "PITCH / MODE","VOICE • FINE • PITCH EG",    CZ_CORAL,  "BANK 2")
-    draw_cz_schematic_box(img, 26,  374, 590, 234, "LINE 2 MIX",  "LAYER BALANCE & ENV OFFSET", CZ_IVORY,  "BANK 3")
-    draw_cz_schematic_box(img, 664, 374, 590, 234, "VIB & SPACE", "VIBRATO & AMBIENT SPACE FX", CZ_TEAL,   "BANK 4")
+    draw_cz_schematic_box(img, 26,  136, 590, 224, "DCO 2", CZ_TEAL, 1)
+    draw_cz_schematic_box(img, 664, 136, 590, 224, "PITCH / MODE", CZ_CORAL, 2)
+    draw_cz_schematic_box(img, 26,  374, 590, 234, "LINE 2 MIX", CZ_IVORY, 3)
+    draw_cz_schematic_box(img, 664, 374, 590, 234, "VIB & SPACE", CZ_TEAL, 4)
 
     draw_signal_arrow(img, 622, 658, 254, accent=CZ_CORAL_H)
-
-    w1_short = ["SAW", "SQR", "PLS", "DBL", "S-PL", "R-SW", "R-TR", "R-TP"]
-    w2_short = ["OFF", "SAW", "SQR", "PLS", "DBL", "S-PL", "R-SW", "R-TR", "R-TP"]
 
     y_row1 = 254
     dials_spec = [
         # Bank 1: DCO 2 (4 flat matte-black CZ dials)
-        (16, "l2_wave1",  104, y_row1, 66, "dial_cz_teal_8way.png",  8,  "L2 WAVE 1", "choice",
-         choice_ticks(w1_short), -135, 135, CZ_TEAL_HI),
-        (17, "l2_wave2",  250, y_row1, 66, "dial_cz_teal_9way.png",  9,  "L2 WAVE 2", "choice",
-         choice_ticks(w2_short), -140, 140, CZ_TEAL_HI),
-        (18, "l2_oct",    396, y_row1, 66, "dial_cz_teal_5way.png",  5,  "L2 OCTAVE", "choice",
-         choice_ticks(["-2", "-1", "0", "+1", "+2"]), -100, 100, CZ_TEAL_HI),
-        (19, "l2_semi",   542, y_row1, 66, "dial_cz_white_pot.png",  65, "L2 SEMI",   "bipolar", None, -135, 135, CZ_TEAL_HI),
+        (16, "l2_wave1",  104, y_row1, 66, "dial_cz_teal_8way.png",  8,  "L2 WAVE 1", "choice", -135, 135, CZ_TEAL_HI),
+        (17, "l2_wave2",  250, y_row1, 66, "dial_cz_teal_9way.png",  9,  "L2 WAVE 2", "choice", -140, 140, CZ_TEAL_HI),
+        (18, "l2_oct",    396, y_row1, 66, "dial_cz_teal_5way.png",  5,  "L2 OCTAVE", "choice", -100, 100, CZ_TEAL_HI),
+        (19, "l2_semi",   542, y_row1, 66, "dial_cz_white_pot.png",  65, "L2 SEMI",   "bipolar", -135, 135, CZ_TEAL_HI),
 
         # Bank 2: VOICE & PITCH EG (4 flat matte-black CZ dials)
-        (28, "voice_mode", 742, y_row1, 66, "dial_cz_teal_3way.png",  3,  "VOICE MODE", "choice",
-         choice_ticks(["POLY8", "POLY4", "MONO"]), -65, 65, CZ_TEAL_HI),
-        (20, "l2_fine",    888, y_row1, 66, "dial_cz_white_pot.png",  65, "L2 FINE",    "bipolar", None, -135, 135, CZ_TEAL_HI),
-        (24, "pitch_env", 1034, y_row1, 66, "dial_cz_coral_pot.png",  65, "PITCH ENV",  "pot",     None, -135, 135, CZ_CORAL_H),
-        (25, "pitch_dec", 1180, y_row1, 66, "dial_cz_coral_pot.png",  65, "PITCH DEC",  "pot",     None, -135, 135, CZ_CORAL_H),
+        (28, "voice_mode", 742, y_row1, 66, "dial_cz_teal_3way.png",  3,  "VOICE MODE", "choice", -65, 65, CZ_TEAL_HI),
+        (20, "l2_fine",    888, y_row1, 66, "dial_cz_white_pot.png",  65, "L2 FINE",    "bipolar", -135, 135, CZ_TEAL_HI),
+        (24, "pitch_env", 1034, y_row1, 66, "dial_cz_coral_pot.png",  65, "PITCH ENV",  "pot", -135, 135, CZ_CORAL_H),
+        (25, "pitch_dec", 1180, y_row1, 66, "dial_cz_coral_pot.png",  65, "PITCH DEC",  "pot", -135, 135, CZ_CORAL_H),
     ]
 
     # Row 2: Compact Casio CZ-101 Mini-Sliders (LINE 2 LAYER & VIBRATO / TOUCH)
-    y_row2 = 496
-    fw, fh = 44, 144
+    y_row2 = 500
+    fw, fh = FADER_W, FADER_H
     sliders_spec = [
         # Bank 3: LINE 2 MIX & LAYER
-        (21, "l2_mix",     110, y_row2, fw, fh, "slider_cz_teal.png",  65, "L2 MIX",     "99",   "0",    False, CZ_TEAL_HI),
-        (22, "l2_dcw",     252, y_row2, fw, fh, "slider_cz_coral.png", 65, "L2 DCW",     "99",   "0",    False, CZ_CORAL_H),
-        (23, "l2_env_ofs", 394, y_row2, fw, fh, "slider_cz_ivory.png", 65, "L2 ENV OFS", "SLOW", "SNAP", True,  CZ_IVORY),
-        (29, "glide",      536, y_row2, fw, fh, "slider_cz_teal.png",  65, "PORTAMENTO", "99",   "OFF",  False, CZ_TEAL_HI),
+        (21, "l2_mix",     110, y_row2, fw, fh, "slider_cz_teal.png",  65, "L2 MIX",    False, CZ_TEAL_HI),
+        (22, "l2_dcw",     252, y_row2, fw, fh, "slider_cz_coral.png", 65, "L2 DCW",    False, CZ_CORAL_H),
+        (23, "l2_env_ofs", 394, y_row2, fw, fh, "slider_cz_ivory.png", 65, "L2 ENV OFS", True,  CZ_IVORY),
+        (29, "glide",      536, y_row2, fw, fh, "slider_cz_teal.png",  65, "GLIDE",  False, CZ_TEAL_HI),
 
         # Bank 4: VIBRATO & AMBIENT SPACE FX
-        (26, "vib_rate",     748, y_row2, fw, fh, "slider_cz_ivory.png", 65, "VIB RATE",    "99",   "0",    False, CZ_IVORY),
-        (27, "vib_depth",    890, y_row2, fw, fh, "slider_cz_ivory.png", 65, "VIB DEPTH",   "99",   "0",    False, CZ_IVORY),
-        (30, "space_send",  1032, y_row2, fw, fh, "slider_cz_coral.png", 65, "SPACE SEND",  "99",   "DRY",  False, CZ_CORAL_H),
-        (31, "space_decay", 1174, y_row2, fw, fh, "slider_cz_teal.png",  65, "SPACE DECAY", "WASH", "ROOM", False, CZ_TEAL_HI),
+        (26, "vib_rate",     748, y_row2, fw, fh, "slider_cz_ivory.png", 65, "VIB RATE",    False, CZ_IVORY),
+        (27, "vib_depth",    890, y_row2, fw, fh, "slider_cz_ivory.png", 65, "VIB DEPTH",    False, CZ_IVORY),
+        (30, "space_send",  1032, y_row2, fw, fh, "slider_cz_coral.png", 65, "SEND",       False, CZ_CORAL_H),
+        (31, "space_decay", 1174, y_row2, fw, fh, "slider_cz_teal.png",  65, "DECAY",      False, CZ_TEAL_HI),
     ]
 
     knobs = []
-    for pidx, kid, cx, cy, sz, strip, frames, lbl, kind, ticks, a0, a1, acc in dials_spec:
-        draw_dial_scale(img, dr, cx, cy, sz * 0.43, lbl, kind=kind, ticks=ticks,
-                        start_deg=a0, end_deg=a1, accent=acc, label_y_offset=61)
+    for pidx, kid, cx, cy, sz, strip, frames, lbl, kind, a0, a1, acc in dials_spec:
+        draw_dial_scale(img, dr, cx, cy, sz * 0.43, lbl, frames if kind == "choice" else 11,
+                        a0, a1, acc, kind == "bipolar")
         knobs.append({
             "param": pidx, "id": kid, "cx": cx, "cy": cy, "w": sz, "h": sz,
             "strip": strip, "frames": frames, "bipolar": (kind == "bipolar"),
         })
 
-    for pidx, kid, cx, cy, fw_, fh_, strip, frames, lbl, tlbl, blbl, bip, acc in sliders_spec:
-        draw_mini_slider_scale(img, dr, cx, cy, fw_, fh_, lbl, top_lbl=tlbl, bot_lbl=blbl, bipolar=bip, accent=acc)
+    for pidx, kid, cx, cy, fw_, fh_, strip, frames, lbl, bip, acc in sliders_spec:
+        draw_mini_slider_scale(img, dr, cx, cy, fw_, fh_, lbl, bip, acc)
         knobs.append({
             "param": pidx, "id": kid, "cx": cx, "cy": cy, "w": fw_, "h": fh_,
             "strip": strip, "frames": frames, "bipolar": bip,
         })
 
     strips = [
-        {"param": 16, "id": "wave_lcd_p2", "cx": 716, "cy": 61, "w": 200, "h": 76, "strip": "wave_lcd_8.png",  "frames": 8},
-        {"param": 32, "id": "meter_l_p2",  "cx": 834, "cy": 56, "w": 20,  "h": 62, "strip": "meter_lcd_8.png", "frames": 8},
-        {"param": 33, "id": "meter_r_p2",  "cx": 862, "cy": 56, "w": 20,  "h": 62, "strip": "meter_lcd_8.png", "frames": 8},
+        {"param": 16, "id": "wave_lcd_p2", "cx": 729, "cy": 61, "w": WAVE_W, "h": WAVE_H, "strip": "wave_lcd_8.png",  "frames": 8},
+        {"param": 32, "id": "meter_l_p2",  "cx": 834, "cy": 51, "w": 20,  "h": 54, "strip": "meter_lcd_8.png", "frames": 8},
+        {"param": 33, "id": "meter_r_p2",  "cx": 862, "cy": 51, "w": 20,  "h": 54, "strip": "meter_lcd_8.png", "frames": 8},
     ]
 
     labels = [
-        {"param": 34, "id": "stat_info_p2", "x": 350, "y": 24, "w": 254, "h": 34, "size": 17, "color": "ff162418"},
-        {"param": 35, "id": "stat_wave_p2", "x": 350, "y": 65, "w": 254, "h": 34, "size": 16, "color": "ff162418"},
+        {"param": 34, "id": "stat_info_p2", "x": 355, "y": 24, "w": 291, "h": 34, "size": 22, "color": "ff162418"},
+        {"param": 35, "id": "stat_wave_p2", "x": 355, "y": 65, "w": 291, "h": 34, "size": 22, "color": "ff162418"},
     ]
 
     out = img.resize((W, H), Image.LANCZOS).convert("RGB")
@@ -753,6 +687,20 @@ def make_sounds_tile():
     return img.resize((w, h), Image.LANCZOS).convert("RGB")
 
 
+def make_track_edit_icon(path):
+    sys.path.insert(0, os.path.join(os.environ["MPC_SDK"], "tools"))
+    from skin_art import track_edit_icon
+
+    size = 256
+    artwork = Image.new("RGB", (size, size), CZ_TEAL_HI[:3])
+    draw = ImageDraw.Draw(artwork)
+    draw.ellipse((9, 9, 247, 247), fill=PURP_BAR[:3], outline=CZ_CORAL_H[:3], width=7)
+    for y, wave in ((76, 0), (188, 1)):
+        trace = [(40 + i, y - 12 * eval_cz_wave(wave, (i % 88) / 88)) for i in range(176)]
+        draw.line(trace, fill=CZ_TEAL_HI[:3], width=5, joint="curve")
+    track_edit_icon(artwork, path)
+
+
 def main():
     os.makedirs(SKIN_DIR, exist_ok=True)
     # Clean out any old filmstrips from earlier layouts so skins/ stays tidy
@@ -763,6 +711,7 @@ def main():
     browser_images = os.path.join(SKIN_DIR, "browser_images")
     os.makedirs(browser_images, exist_ok=True)
     make_sounds_tile().save(os.path.join(browser_images, "soundsmode.png"), optimize=True)
+    make_track_edit_icon(os.path.join(browser_images, "trackedit.png"))
 
     print("Rendering Phase Page 1 (PD Schematic + Silver LCD + Mini-Sliders)...")
     p1 = build_page1()
@@ -770,8 +719,8 @@ def main():
     p2 = build_page2()
 
     print("Rendering 4x-supersampled Flat Matte-Black CZ Dials, Casio Mini-Sliders & LCD Strips...")
-    make_wave_lcd_strip("wave_lcd_8.png", 200, 76)
-    make_meter_lcd_strip("meter_lcd_8.png", 20, 62)
+    make_wave_lcd_strip("wave_lcd_8.png", WAVE_W, WAVE_H)
+    make_meter_lcd_strip("meter_lcd_8.png", 20, 54)
 
     # Flat matte-black rotary dials (Green #70C296 & Purple #A486CC / #C4A6EE)
     make_flat_cz_dial("dial_cz_teal_pot.png",    66, 65, (112, 194, 150))
@@ -789,9 +738,11 @@ def main():
     make_flat_cz_dial("dial_cz_white_pot.png",   66, 65, (216, 239, 228))
 
     # Compact mini-sliders (Purple #A486CC, Mint-Ivory #D8EFE4, Green #70C296)
-    make_cz_mini_slider("slider_cz_coral.png", 44, 144, 65, (164, 134, 204))
-    make_cz_mini_slider("slider_cz_ivory.png", 44, 144, 65, (216, 239, 228))
-    make_cz_mini_slider("slider_cz_teal.png",  44, 144, 65, (112, 194, 150))
+    make_cz_mini_slider("slider_cz_coral.png", FADER_W, FADER_H, 65, (164, 134, 204))
+    make_cz_mini_slider("slider_cz_ivory.png", FADER_W, FADER_H, 65, (216, 239, 228))
+    make_cz_mini_slider("slider_cz_teal.png", FADER_W, FADER_H, 65, (112, 194, 150))
+
+    make_cz_mini_slider("desktop_fader.png", FADER_W, DESKTOP_FADER_H, 65, (112, 194, 150))
 
     with open(MANIFEST, "w", encoding="utf-8") as fh:
         json.dump({"page1": p1, "page2": p2}, fh, indent=2)
