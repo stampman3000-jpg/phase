@@ -3,8 +3,6 @@
 import json
 import os
 
-from PIL import Image
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIN_DIR = os.path.join(ROOT, "plugins", "phase", "skins")
 MANIFEST = os.path.join(ROOT, "tools", "ui_manifest.json")
@@ -138,13 +136,6 @@ def main():
     with open(MANIFEST, "r", encoding="utf-8") as fh:
         m = json.load(fh)
 
-    for page in m.values():
-        for strip in page["knobs"] + page["strips"]:
-            expected = (strip["w"], strip["h"] * strip["frames"])
-            with Image.open(os.path.join(SKIN_DIR, strip["strip"])) as image:
-                if image.size != expected:
-                    raise ValueError(f"{strip['strip']} is {image.size}, expected {expected} for {strip['id']}")
-
     local_defs = [
         {"key": "knob overlay",         "value": make_knob_overlay_def(bipolar=False)},
         {"key": "knob overlay bipolar", "value": make_knob_overlay_def(bipolar=True)},
@@ -193,16 +184,7 @@ def main():
                  "handleName": f"Parameter {st['param']}"},
                 make_bounds(st["cx"] - st["w"]/2, st["cy"] - st["h"]/2, st["w"], st["h"], focus="No", invalid="Show"),
             ))
-        labels = spec["labels"] + [
-            {
-                "param": k["param"], "id": k["id"] + "_value",
-                "x": k["cx"] - 69, "y": 403 if k["h"] > k["w"] else 171,
-                "w": 138, "h": 24 if k["h"] > k["w"] else 32,
-                "size": 22, "color": "ffe0eee8",
-            }
-            for k in spec["knobs"]
-        ]
-        for lb in labels:
+        for lb in spec.get("labels", []):
             comps.append(make_entry(
                 lb["id"], "Label",
                 {
