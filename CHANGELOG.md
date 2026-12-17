@@ -8,6 +8,7 @@ All notable changes to Phase are documented here.
 - Added a two-tab macOS popout, an instrument Program Edit panel and the round Track Edit icon. The touchscreen has larger labels, live values and wider faders.
 - Package both Mac bundles in the catalogue ZIPs, keep legacy source pack names during conversion, and show the active voice count and voice limit in the status strip. Restore the percent sign on L2 Env Offset.
 - Moved all 32 factory sounds to portable XPLs in their released order, with Glassy Sine first. Added an offline converter for legacy JSON banks and removed runtime scans and VST program registration. The SDK's Default slot does not overwrite restored chunks when an older host sends a program change.
+- `tools/bank_to_xpl` writes one JSON bank as `NNN-Pack-Preset.xpl` files in `Presets/`, numbered after Factory. `MPC Documents/Phase Banks` is not read. A catalogue upgrade replaces Factory `.xpl` files and keeps other presets in that folder.
 - Verified factory, converted bank and edited project chunks against 1.0.3 locally. MPC Sounds browser behaviour still needs testing in MPC.
 
 ## 1.0.3

@@ -57,18 +57,16 @@ The touchscreen keeps both pages and the column-grouped Q-Links. Larger captions
 
 ### Factory and converted banks
 
-The Factory bank contains 32 portable `.xpl` files in the original order, starting with `001-Factory-Glassy Sine.xpl`. The MPC loads the first file on instantiation. The plugin itself also starts with Glassy Sine.
+The Factory bank contains 32 portable `.xpl` files in the original order, starting with `001-Factory-Glassy Sine.xpl`. The MPC loads the first file on instantiation. The plugin itself also starts with Glassy Sine. Expansion banks are more `.xpl` files in that same `Presets/` folder. Phase does not read `MPC Documents/Phase Banks`.
 
-Convert a legacy JSON pack, individual preset, or bank root offline after a native build. Copy the original JSON to a safe location before merging any converted files.
+The MPC sorts the whole filename and shows the middle field as the folder. Number a pack from `101` so Factory stays first and the pack name shows (`101-My Bank-Warm Bass.xpl`). Copy those files into `Presets/` beside Factory. A catalogue upgrade replaces `NNN-Factory-` files and leaves every other `.xpl` in place.
 
 ```bash
 export MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2
-python3 tools/convert_banks.py "/path/to/MPC Documents/Phase Banks" --out dist/phase-banks
-python3 tools/convert_banks.py "/path/to/MPC Documents/Phase Banks/My Pack" --out dist/my-phase-pack
-python3 tools/convert_banks.py "/path/to/My Pack.json" --out dist/my-phase-file
+python3 tools/bank_to_xpl "My Bank.json" dist/my-phase-pack --prefix 101 --pack "My Bank"
 ```
 
-The export keeps the legacy defaults, category and selection rules. A root named `Phase Banks` or `banks` is detected automatically. Use `--banks-root` for a custom root. The export uses each folder or JSON filename as the pack name and keeps any category. Conversion begins at `100` for a typical pack. Pass multiple inputs in one invocation or use `--start` to assign distinct numbers when merging separate exports. Use a new output directory for each conversion. Copy the converted files into the plugin's `Presets/` folder to browse them alongside Factory on standalone, or use the MPC desktop preset bank locations. Keep the original JSON and any private exports outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets) · [Desktop expansion bank locations](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/formats/ui-assets/docs/images.md#banks)
+`tools/convert_banks.py` still converts a banks root, one pack folder, or one JSON file, and can keep a category in the filename. Keep the original JSON outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets)
 
 Projects that saved a VST state chunk can restore that sound. Projects that saved only an old program index cannot recall the removed VST program bank. In 1.0.3 the MPC Sounds browser could show stale names or load the wrong factory slot. The new XPL files carry the sound's state directly. Sounds browser behaviour with the new bank still needs testing in MPC.
 

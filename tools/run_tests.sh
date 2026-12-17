@@ -38,6 +38,7 @@ if [ -n "$MPC_SDK" ]; then
     clang++ -std=c++17 -O2 -Wall -Wextra -pthread -I "$MPC_SDK/framework" \
         "$ROOT/tests/test_plugin_compat.cpp" -o "$TMP/test_plugin_compat"
     MPC_SDK="$MPC_SDK" python3 "$ROOT/tests/test_presets.py" "$TMP/test_plugin_compat"
+    MPC_SDK="$MPC_SDK" python3 "$ROOT/tests/test_bank_to_xpl.py"
 
     echo "== Official Akai SDK host_sim verification =="
     "$MPC_SDK/.sdk-tools/host_sim" "$native" test --wav "$TMP/phase_test.wav"
