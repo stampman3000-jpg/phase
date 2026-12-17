@@ -66,13 +66,13 @@ def check_converter(work, manifest):
     converter = [sys.executable, ROOT / "tools/convert_banks.py"]
     subprocess.run([*converter, input_root, "--out", output], check=True)
     expected = [
-        ("100-00 fixture-Keys-Fixture Sine.xpl", {"volume": 80, "l1_wave1": 3, "space_send": 25}),
-        ("101-00 fixture-Misc-Fixture Pluck.xpl", {"dcw_timbre": 100, "l2_fine": -60, "meter_l": 0}),
-        ("102-10 picked-Misc-Bright Lead.xpl", {"volume": 73.25, "l1_wave1": 3, "l2_mix": 0, "l2_fine": -4,
-                                               "dcw_att": 44, "meter_r": 0}),
-        ("103-20 choices-Keys-Kept Bell.xpl", {"volume": 84, "dcw_env": 60}),
-        ("104-Folder Pack-Keys-Solo Bell.xpl", {"volume": 84, "space_send": 33}),
-        ("105-Solo Saw-Solo Saw.xpl", {"volume": 84, "space_decay": 62, "mod_mode": 1}),
+        ("033-00 fixture-Fixture Sine.xpl", {"volume": 80, "l1_wave1": 3, "space_send": 25}),
+        ("034-00 fixture-Fixture Pluck.xpl", {"dcw_timbre": 100, "l2_fine": -60, "meter_l": 0}),
+        ("035-10 picked-Bright Lead.xpl", {"volume": 73.25, "l1_wave1": 3, "l2_mix": 0, "l2_fine": -4,
+                                           "dcw_att": 44, "meter_r": 0}),
+        ("036-20 choices-Kept Bell.xpl", {"volume": 84, "dcw_env": 60}),
+        ("037-Folder Pack-Solo Bell.xpl", {"volume": 84, "space_send": 33}),
+        ("038-Solo Saw-Solo Saw.xpl", {"volume": 84, "space_decay": 62, "mod_mode": 1}),
     ]
     files = sorted(output.glob("*.xpl"))
     assert [path.name for path in files] == [name for name, _ in expected]
@@ -88,8 +88,8 @@ def check_converter(work, manifest):
     assert export.name == "200-Solo Saw-Solo Saw.xpl"
     assert chunk(export, manifest) == chunk(files[-1], manifest)
     for source, expected_name, root_export in (
-        (input_root / "Folder-Pack", "100-Folder Pack-Keys-Solo Bell.xpl", files[4]),
-        (input_root / "10_picked.json", "100-10 picked-Misc-Bright Lead.xpl", files[2]),
+        (input_root / "Folder-Pack", "033-Folder Pack-Solo Bell.xpl", files[4]),
+        (input_root / "10_picked.json", "033-10 picked-Bright Lead.xpl", files[2]),
     ):
         pack_export = work / f"Export {source.stem}"
         subprocess.run([*converter, source, "--out", pack_export], check=True)

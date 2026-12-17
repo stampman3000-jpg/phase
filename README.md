@@ -59,14 +59,15 @@ The touchscreen keeps both pages and the column-grouped Q-Links. Larger captions
 
 The Factory bank contains 32 portable `.xpl` files in the original order, starting with `001-Factory-Glassy Sine.xpl`. The MPC loads the first file on instantiation. The plugin itself also starts with Glassy Sine. Expansion banks are more `.xpl` files in that same `Presets/` folder. Phase does not read `MPC Documents/Phase Banks`.
 
-The MPC sorts the whole filename and shows the middle field as the folder. Number a pack from `101` so Factory stays first and the pack name shows (`101-My Bank-Warm Bass.xpl`). Copy those files into `Presets/` beside Factory. A catalogue upgrade replaces `NNN-Factory-` files and leaves every other `.xpl` in place.
+The MPC sorts the whole filename, shows the middle field as the folder, and stops its scrollable preset list at any gap in the numbers. Factory uses `001`–`032`, so the first pack starts at `033` with no gap (`033-My Bank-Warm Bass.xpl`). Pass `--start` when stacking another pack after an existing one. Copy those files into `Presets/` beside Factory. A catalogue upgrade replaces only the `.xpl` files that ship in the zip and leaves every other `.xpl` in place. Note: a future release adding factory presets would collide with pack numbers, so new factory presets should be appended at the end or packs renumbered.
 
 ```bash
 export MPC_SDK=/path/to/mpc-plugin-builder-sdk-1.2
-python3 tools/bank_to_xpl "My Bank.json" dist/my-phase-pack --prefix 101 --pack "My Bank"
+python3 tools/bank_to_xpl "My Bank.json" dist/my-phase-pack --pack "My Bank"
+python3 tools/bank_to_xpl "Second Bank.json" dist/my-phase-pack-2 --pack "Second Bank" --start 57
 ```
 
-`tools/convert_banks.py` still converts a banks root, one pack folder, or one JSON file, and can keep a category in the filename. Keep the original JSON outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets)
+`tools/convert_banks.py` still converts a banks root, one pack folder, or one JSON file (`NNN-Pack-Name.xpl`). Keep the original JSON outside the distributable build. [MPC host preset lookup](https://github.com/inmusic-software/mpc-sdk/blob/v1.0/features/code/plugins/docs/host-behaviour.md#state-and-presets)
 
 Projects that saved a VST state chunk can restore that sound. Projects that saved only an old program index cannot recall the removed VST program bank. In 1.0.3 the MPC Sounds browser could show stale names or load the wrong factory slot. The new XPL files carry the sound's state directly. Sounds browser behaviour with the new bank still needs testing in MPC.
 
